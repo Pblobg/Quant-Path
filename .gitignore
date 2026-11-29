@@ -1,0 +1,25 @@
+# Dependencies & build outputs
+web/node_modules/
+web/dist/
+*.tsbuildinfo
+
+# Python cache & virtualenvs
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+*.log
+
+# Secrets, credentials & environment files
+.env
+.env.*
+*.pem
+*.key
+*.p12

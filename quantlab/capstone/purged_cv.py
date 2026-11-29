@@ -1,0 +1,298 @@
+"""Purged & Embargoed Walk-Forward Cross-Validation + White-Noise Leakage Demo.
+
+Implements Lopez de Prado (2018) Purged & Embargoed CV for overlapping
+h-day forward return labels:
+- PurgedWalkForwardCV: Expanding/rolling walk-forward splitter that strictly
+  purges all training dates whose h-day label window overlaps the test fold
+  start, plus an additional embargo buffer.
+- PurgedKFold: Temporal K-fold splitter for inner hyperparameter tuning that
+  purges both before and after each validation block and embargoes post-test.
+- run_leakage_experiment: Controlled Monte Carlo proof on PURE WHITE NOISE
+  (true R^2 = 0) with overlapping 5-day labels showing how Naive Random K-Fold
+  manufactures a spurious Sharpe > 1.5 while Purged Walk-Forward CV stays near 0.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Dict, Iterator, List, Tuple
+
+import numpy as np
+from scipy.stats import spearmanr
+
+
+@dataclass(frozen=True)
+class FoldSplit:
+    """Index arrays (date-level indices) for a single CV fold."""
+
+    fold_id: int
+    train_dates: np.ndarray
+    test_dates: np.ndarray
+
+
+class PurgedWalkForwardCV:
+    """Walk-Forward CV with strict label-overlap purging and embargo.
+
+    For a test fold beginning at date `t_test_start`:
+    - A training sample at date `t` has its label span `[t + 1, t + horizon]`.
+    - To guarantee zero overlap with `t_test_start` plus an embargo buffer of
+      `embargo_days`, we enforce:
+          `t <= t_test_start - horizon - embargo_days`
+    """
+
+    def __init__(
+        self,
+        n_days: int,
+        min_train_start: int = 65,
+        first_oos_date: int = 504,
+        test_block_size: int = 21,
+        horizon: int = 5,
+        embargo_days: int = 5,
+        max_train_window: int | None = None,
+    ) -> None:
+        self.n_days = n_days
+        self.min_train_start = min_train_start
+        self.first_oos_date = first_oos_date
+        self.test_block_size = test_block_size
+        self.horizon = horizon
+        self.embargo_days = embargo_days
+        self.max_train_window = max_train_window
+
+    def split(self) -> List[FoldSplit]:
+        """Generate ordered walk-forward folds covering [first_oos_date, n_days)."""
+        folds: List[FoldSplit] = []
+        fold_id = 0
+        t_start = self.first_oos_date
+        while t_start < self.n_days:
+            t_end = min(t_start + self.test_block_size, self.n_days)
+            # Strict purge + embargo ceiling on training date index
+            max_train_date = t_start - self.horizon - self.embargo_days
+            if self.max_train_window is not None:
+                train_start = max(self.min_train_start, max_train_date - self.max_train_window + 1)
+            else:
+                train_start = self.min_train_start
+
+            if max_train_date >= train_start:
+                train_dates = np.arange(train_start, max_train_date + 1, dtype=np.int64)
+                test_dates = np.arange(t_start, t_end, dtype=np.int64)
+                folds.append(
+                    FoldSplit(
+                        fold_id=fold_id,
+                        train_dates=train_dates,
+                        test_dates=test_dates,
+                    )
+                )
+                fold_id += 1
+            t_start = t_end
+        return folds
+
+
+class PurgedKFold:
+    """Contiguous temporal K-Fold with purging and embargo around each test block."""
+
+    def __init__(
+        self,
+        n_splits: int = 3,
+        horizon: int = 5,
+        embargo_days: int = 5,
+    ) -> None:
+        self.n_splits = n_splits
+        self.horizon = horizon
+        self.embargo_days = embargo_days
+
+    def split(self, date_indices: np.ndarray) -> Iterator[Tuple[np.ndarray, np.ndarray]]:
+        """Yield (train_pos, val_pos) positional indices into `date_indices`."""
+        n = len(date_indices)
+        fold_sizes = np.full(self.n_splits, n // self.n_splits, dtype=np.int64)
+        fold_sizes[: n % self.n_splits] += 1
+
+        current = 0
+        for fold_size in fold_sizes:
+            val_start = current
+            val_end = current + fold_size
+            val_pos = np.arange(val_start, val_end, dtype=np.int64)
+
+            val_min_date = date_indices[val_start]
+            val_max_date = date_indices[val_end - 1]
+
+            # Purge dates before val block whose h-day label overlaps val_min_date
+            # AND purge/embargo dates after val block
+            keep_left = date_indices <= (val_min_date - self.horizon - self.embargo_days)
+            keep_right = date_indices >= (val_max_date + self.horizon + self.embargo_days)
+            train_pos = np.where(keep_left | keep_right)[0]
+
+            if len(train_pos) > 0 and len(val_pos) > 0:
+                yield train_pos, val_pos
+            current = val_end
+
+
+def _rbf_kernel_ridge_fit_predict(
+    X_train: np.ndarray,
+    y_train: np.ndarray,
+    X_test: np.ndarray,
+    gamma: float = 0.65,
+    reg: float = 0.05,
+) -> np.ndarray:
+    """Exact RBF Kernel Ridge Regression in pure vectorized NumPy."""
+    tr_sq = np.sum(X_train ** 2, axis=1, keepdims=True)
+    d2_tr = np.maximum(tr_sq + tr_sq.T - 2.0 * (X_train @ X_train.T), 0.0)
+    K_tr = np.exp(-gamma * d2_tr)
+    K_tr[np.diag_indices_from(K_tr)] += reg
+    dual_coef = np.linalg.solve(K_tr, y_train)
+
+    te_sq = np.sum(X_test ** 2, axis=1, keepdims=True)
+    d2_te = np.maximum(te_sq + tr_sq.T - 2.0 * (X_test @ X_train.T), 0.0)
+    K_te = np.exp(-gamma * d2_te)
+    return K_te @ dual_coef
+
+
+def _single_leakage_trial(
+    seed: int,
+    n_assets: int,
+    n_days: int,
+    horizon: int,
+    embargo_days: int,
+) -> Tuple[float, float, float, float]:
+    """Run one pure white-noise Monte Carlo trial (true R^2 = 0)."""
+    rng = np.random.default_rng(seed)
+
+    # Pure i.i.d. white-noise returns: ZERO true signal (true R^2 = 0)
+    ret = rng.normal(0.0, 0.015, size=(n_days, n_assets))
+
+    # Overlapping h=5-day forward returns
+    cs_r = np.cumsum(ret, axis=0)
+    y_fwd = np.full((n_days, n_assets), np.nan, dtype=np.float64)
+    y_fwd[:-horizon] = cs_r[horizon:] - cs_r[:-horizon]
+    y_fwd[:-horizon] -= np.mean(y_fwd[:-horizon], axis=1, keepdims=True)
+
+    valid_start = 25
+    valid_end = n_days - horizon
+    n_valid = valid_end - valid_start
+
+    feat_list = []
+    for w in (5, 10, 20):
+        roll_sum = np.zeros((n_days, n_assets))
+        roll_sum[w:] = cs_r[w:] - cs_r[:-w]
+        feat_list.append(roll_sum)
+    cs_r2 = np.cumsum(ret ** 2, axis=0)
+    roll_v20 = np.zeros((n_days, n_assets))
+    roll_v20[20:] = np.sqrt(np.maximum((cs_r2[20:] - cs_r2[:-20]) / 20.0, 1e-10))
+    feat_list.append(roll_v20)
+
+    X_all = np.stack(feat_list, axis=-1)[valid_start:valid_end]
+    y_all = y_fwd[valid_start:valid_end]
+    ret_next = ret[valid_start + 1 : valid_end + 1]
+
+    for j in range(n_assets):
+        mu = np.mean(X_all[:, j, :], axis=0, keepdims=True)
+        sd = np.std(X_all[:, j, :], axis=0, keepdims=True) + 1e-8
+        X_all[:, j, :] = (X_all[:, j, :] - mu) / sd
+
+    # 1. Naive Random 5-Fold CV (shuffling dates)
+    n_folds = 5
+    perm = rng.permutation(n_valid)
+    fold_bounds = np.array_split(perm, n_folds)
+    preds_naive = np.zeros((n_valid, n_assets), dtype=np.float64)
+
+    for te_idx in fold_bounds:
+        tr_mask = np.ones(n_valid, dtype=bool)
+        tr_mask[te_idx] = False
+        tr_idx = np.where(tr_mask)[0]
+        for j in range(n_assets):
+            preds_naive[te_idx, j] = _rbf_kernel_ridge_fit_predict(
+                X_all[tr_idx, j, :],
+                y_all[tr_idx, j],
+                X_all[te_idx, j, :],
+                gamma=0.70,
+                reg=0.05,
+            )
+
+    # 2. Purged & Embargoed Walk-Forward CV
+    wf_start = 180
+    block = 30
+    preds_purged = np.full((n_valid, n_assets), np.nan, dtype=np.float64)
+
+    t0 = wf_start
+    while t0 < n_valid:
+        t1 = min(t0 + block, n_valid)
+        max_tr = t0 - horizon - embargo_days
+        if max_tr >= 20:
+            tr_idx = np.arange(0, max_tr + 1, dtype=np.int64)
+            te_idx = np.arange(t0, t1, dtype=np.int64)
+            for j in range(n_assets):
+                preds_purged[te_idx, j] = _rbf_kernel_ridge_fit_predict(
+                    X_all[tr_idx, j, :],
+                    y_all[tr_idx, j],
+                    X_all[te_idx, j, :],
+                    gamma=0.70,
+                    reg=0.05,
+                )
+        t0 = t1
+
+    def _eval_preds(preds: np.ndarray, start_row: int) -> Tuple[float, float]:
+        ics = []
+        daily_pnl = []
+        for t in range(start_row, n_valid):
+            p = preds[t]
+            if not np.all(np.isfinite(p)):
+                continue
+            y_t = y_all[t]
+            if np.std(p) < 1e-12 or np.std(y_t) < 1e-12:
+                continue
+            ic_val = float(spearmanr(p, y_t).statistic)
+            if np.isfinite(ic_val):
+                ics.append(ic_val)
+            w = p - np.mean(p)
+            gross = np.sum(np.abs(w))
+            if gross > 1e-12:
+                w = 2.0 * w / gross
+            daily_pnl.append(float(np.dot(w, ret_next[t])))
+
+        mean_ic = float(np.mean(ics)) if ics else 0.0
+        pnl_arr = np.array(daily_pnl, dtype=np.float64)
+        if len(pnl_arr) > 2 and np.std(pnl_arr) > 1e-12:
+            sharpe = float(np.sqrt(252.0) * np.mean(pnl_arr) / np.std(pnl_arr, ddof=1))
+        else:
+            sharpe = 0.0
+        return sharpe, mean_ic
+
+    naive_sr, naive_ic = _eval_preds(preds_naive, start_row=wf_start)
+    purged_sr, purged_ic = _eval_preds(preds_purged, start_row=wf_start)
+    return naive_sr, purged_sr, naive_ic, purged_ic
+
+
+def run_leakage_experiment(
+    seed: int = 2025,
+    n_assets: int = 20,
+    n_days: int = 440,
+    horizon: int = 5,
+    embargo_days: int = 5,
+    n_trials: int = 3,
+) -> Dict[str, float]:
+    """Demonstrate catastrophic data leakage on PURE WHITE NOISE (true R^2 = 0).
+
+    Averages across `n_trials` independent i.i.d. Gaussian white-noise panels
+    with overlapping 5-day forward labels and rolling features, comparing:
+    1. Naive Random 5-Fold CV -> massive SPURIOUS Sharpe (> 1.5) & Rank IC.
+    2. Purged & Embargoed Walk-Forward CV -> unbiased near-zero Sharpe & IC.
+    """
+    n_srs, p_srs, n_ics, p_ics = [], [], [], []
+    for k in range(n_trials):
+        ns, ps, ni, pi = _single_leakage_trial(
+            seed=seed + 101 * k,
+            n_assets=n_assets,
+            n_days=n_days,
+            horizon=horizon,
+            embargo_days=embargo_days,
+        )
+        n_srs.append(ns)
+        p_srs.append(ps)
+        n_ics.append(ni)
+        p_ics.append(pi)
+
+    return {
+        "naiveKFoldNoiseSharpe": round(float(np.mean(n_srs)), 4),
+        "purgedWalkForwardNoiseSharpe": round(float(np.mean(p_srs)), 4),
+        "naiveKFoldNoiseIC": round(float(np.mean(n_ics)), 4),
+        "purgedWalkForwardNoiseIC": round(float(np.mean(p_ics)), 4),
+    }
