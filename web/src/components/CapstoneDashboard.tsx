@@ -676,8 +676,9 @@ export function CapstoneDashboard() {
 
           {[0, 0.25, 0.5, 0.75, 1].map((f) => {
             const idx = Math.min(eqSvg.n - 1, Math.round(f * (eqSvg.n - 1)));
+            const anchor = f === 0 ? 'start' : f === 1 ? 'end' : 'middle';
             return (
-              <text key={f} x={eqSvg.xScale(idx)} y={eqSvg.H - 10} textAnchor="middle" className="chart-axis-text">
+              <text key={f} x={eqSvg.xScale(idx)} y={eqSvg.H - 10} textAnchor={anchor} className="chart-axis-text">
                 {data.strategies.dates[idx]}
               </text>
             );
@@ -829,7 +830,7 @@ export function CapstoneDashboard() {
                 <AlertTriangle size={16} color="var(--accent-amber)" /> Synthetic Pure-Noise Leakage Audit
               </h2>
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 12 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 160px), 1fr))', gap: 12 }}>
               <div className="metric-card" style={{ borderColor: 'var(--accent-rose-border)' }}>
                 <div className="metric-label">Naive K-Fold (Leaky)</div>
                 <div className="metric-value tabular-nums text-rose">
@@ -853,7 +854,7 @@ export function CapstoneDashboard() {
                 <ShieldCheck size={16} color="var(--accent-emerald)" /> Marchenko-Pastur RMT Covariance Audit
               </h2>
             </div>
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 10 }}>
+            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 140px), 1fr))', gap: 10 }}>
               <div className="metric-card">
                 <div className="metric-label">q &amp; λ₊</div>
                 <div className="metric-value tabular-nums" style={{ fontSize: 16 }}>

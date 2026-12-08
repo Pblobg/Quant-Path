@@ -187,12 +187,13 @@ export function CvPlaybook({ projects }: CvPlaybookProps) {
           Practice defending the exact failure modes, transaction-cost sensitivity, and statistical assumptions below.
         </p>
 
-        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: 14 }}>
+        <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 320px), 1fr))', gap: 14 }}>
           {projects.flatMap((p) =>
             p.interviewDefenseQuestions.map((qa, idx) => (
               <div
                 key={`${p.id}-${idx}`}
                 style={{
+                  minWidth: 0,
                   padding: '15px 16px',
                   borderRadius: 'var(--radius-md)',
                   background: 'var(--bg-surface-subtle)',
