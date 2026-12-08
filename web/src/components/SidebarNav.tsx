@@ -1,3 +1,4 @@
+import { useEffect, useMemo } from 'react';
 import {
   Award,
   BarChart3,
@@ -46,12 +47,29 @@ export function SidebarNav({
   mobileOpen,
   onCloseMobile,
 }: SidebarNavProps) {
+  const validCompletedSet = useMemo(() => {
+    const activeIds = new Set(modules.map((m) => m.id));
+    return new Set(completedModules.filter((id) => activeIds.has(id)));
+  }, [modules, completedModules]);
+
+  const completedCount = validCompletedSet.size;
   const completionPct =
-    modules.length > 0 ? Math.round((completedModules.length / modules.length) * 100) : 0;
+    modules.length > 0 ? Math.round((completedCount / modules.length) * 100) : 0;
+
+  useEffect(() => {
+    if (!mobileOpen) return;
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onCloseMobile();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [mobileOpen, onCloseMobile]);
 
   return (
     <>
-      {mobileOpen && <div className="mobile-backdrop" onClick={onCloseMobile} />}
+      {mobileOpen && (
+        <div className="mobile-backdrop" aria-hidden="true" onClick={onCloseMobile} />
+      )}
       <aside className={`sidebar ${mobileOpen ? 'open' : ''}`} aria-label="Primary Navigation">
         <div className="sidebar-header">
           <div className="brand-row">
@@ -89,7 +107,7 @@ export function SidebarNav({
             <div className="progress-header">
               <span>Course Progress</span>
               <span className="mono tabular-nums" style={{ color: 'var(--text-primary)', fontWeight: 600 }}>
-                {completedModules.length}/{modules.length} ({completionPct}%)
+                {completedCount}/{modules.length} ({completionPct}%)
               </span>
             </div>
             <div className="progress-bar-track">
@@ -116,7 +134,9 @@ export function SidebarNav({
           <div className="sidebar-section-label">Curriculum (Modules 1–6)</div>
           {modules.map((mod) => {
             const isActive = activeView === 'module' && activeModuleId === mod.id;
-            const isDone = completedModules.includes(mod.id);
+            const isDone = validCompletedSet.has(mod.id);
+            const shortMeasure =
+              mod.measureTag === 'Both P & Q' ? 'P & Q' : mod.measureTag.split(' ')[0];
             return (
               <button
                 key={mod.id}
@@ -133,7 +153,7 @@ export function SidebarNav({
                 <span className="nav-item-text">
                   <span className="nav-item-title">{mod.shortTitle}</span>
                   <span className="nav-item-sub">
-                    {mod.measureTag.split(' ')[0]} · {mod.estimatedHours}h
+                    {shortMeasure} · {mod.estimatedHours}h
                   </span>
                 </span>
               </button>

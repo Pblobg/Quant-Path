@@ -10,12 +10,12 @@ export const module5: CourseModule = {
   estimatedHours: 6,
   measureTag: 'P-Measure (Alpha)',
   simulatorId: 'ml-purged-cv',
-  simulatorBrief: String.raw`Run an interactive experiment comparing Standard K-Fold CV against Purged & Embargoed Walk-Forward CV on overlapping $h$-day financial return targets—including a pure zero-alpha noise control! Adjust forecast horizon $h$, embargo gap, feature dimensionality $p$, and number of backtest trials $M$ to witness how leaky K-Fold hallucinates Sharpe > 2 on pure noise while Purged CV and the Deflated Sharpe Ratio expose overfitting immediately.`,
+  simulatorBrief: String.raw`Run an interactive experiment comparing shuffled 5-fold K-Fold CV against **bidirectional 5-fold Purged & Embargoed K-Fold CV** (contiguous test blocks with pre-/post-test overlap purging and post-test embargo) using L2 Ridge regression on overlapping $h$-day return targets ($T = 480$ bars, persistent AR(1) features)—including a pure $R^2 = 0$ zero-alpha noise control! Adjust label overlap horizon $h$, true signal $R^2$, embargo gap $e$, Ridge penalty $\lambda$, feature count $p$, and random seed to compare cumulative equity curves and fold-by-fold Pearson IC.`,
   physicsBridge: {
     physicsConcept: 'Weak Signal Extraction in Non-Stationary Detector Noise & Look-Elsewhere Effect',
     physicsEquationLatex: String.raw`\text{SNR}_{\text{combined}} = \sqrt{N_{\text{indep}}}\,\text{SNR}_1, \qquad p_{\text{global}} = 1 - (1 - p_{\text{local}})^{M_{\text{trials}}}`,
     quantConcept: 'Low-R^2 Cross-Sectional Alpha, Purged Walk-Forward CV & Deflated Sharpe Ratio',
-    quantEquationLatex: String.raw`\text{DSR} = \Phi\!\left(\frac{(\widehat{\text{SR}} - \widehat{\text{SR}}_0)\sqrt{T - 1}}{\sqrt{1 - \hat{\gamma}_3 \widehat{\text{SR}} + \frac{\hat{\gamma}_4 - 1}{4}\widehat{\text{SR}}^2}}\right)`,
+    quantEquationLatex: String.raw`\text{DSR} = \Phi\!\left(\frac{(\widehat{\text{SR}} - \widehat{\text{SR}}_0)\sqrt{T - 1}}{\sqrt{1 - \hat{\gamma}_3 \widehat{\text{SR}} + \frac{\hat{\gamma}_4 - 1}{4}\widehat{\text{SR}}^2}}\right) \quad (\text{per-bar }\widehat{\text{SR}},\,\widehat{\text{SR}}_0)`,
     whereAnalogyBreaks: String.raw`In collider physics (e.g., Higgs discovery at CERN), the laws of particle physics do not mutate after you publish your trigger cut, and detector events are i.i.d. Financial datasets violate both: observations overlap temporally (autocorrelated labels), regimes shift non-stationarily, and once an alpha signal becomes crowded, adversarial market participants arbitrage it away—turning yesterday's signal into tomorrow's crowded unwind.`,
   },
   sections: [
@@ -24,9 +24,11 @@ export const module5: CourseModule = {
       title: '5.1 The Low-SNR Universe: Why R^2 = 0.002 Can Print a Sharpe 2+ Strategy',
       markdownAndMath: String.raw`When physicists or Kaggle Grandmasters enter financial machine learning, their first reaction is shock: "My model's out-of-sample $R^2$ on 5-day stock returns is only $0.0025$ (0.25%)—it's broken!"
 
-In image recognition or physical sensor calibration, $R^2 = 0.0025$ is useless. In cross-sectional quantitative finance, **$R^2 = 0.0025$ is a gold mine**. Here is the exact mathematical connection via the Fundamental Law from Module 4:
+In image recognition or physical sensor calibration, $R^2 = 0.0025$ is useless. In cross-sectional quantitative finance, **$R^2 = 0.0025$ is a gold mine**. For a **well-calibrated, positively signed linear forecast** ($\mathbb{E}[y \mid \hat{y}] = \hat{y}$), here is the connection to the Fundamental Law from Module 4:
 
-$$\text{IC} = \sqrt{R^2} = \sqrt{0.0025} = 0.05$$
+$$\text{IC}_{\text{Pearson}} = \sqrt{R^2} = \sqrt{0.0025} = 0.05$$
+
+*(Important caveat: out-of-sample $R_{\text{OOS}}^2$ can be **strictly negative** even when $\text{IC} > 0$ if predictions are biased or over-scaled, because $R^2$ penalizes amplitude errors whereas correlation does not! Also, under bivariate normality, Spearman Rank IC satisfies $\text{IC}_{\text{Spearman}} = \frac{6}{\pi}\arcsin(\text{IC}_{\text{Pearson}}/2) \approx 0.955\,\text{IC}_{\text{Pearson}}$.)*
 
 Now plug $\text{IC} = 0.05$ into a market-neutral equity strategy trading $N = 500$ stocks over $50$ independent 5-day horizons per year ($\text{BR}_{\text{eff}} \approx 5{,}000$, $\text{TC} = 0.7$):
 
@@ -40,9 +42,9 @@ That low signal-to-noise ratio ($\text{SNR} \sim 10^{-3}$ to $10^{-2}$ per obser
 3. **Target formulation matters:** Predicting raw total returns mixes $50\%$ noisy market beta into your target. Predicting **market/sector-residualized forward returns** (or volatility-scaled returns $r_{i,t\to t+h} / \hat{\sigma}_{i,t}$) dramatically boosts effective SNR.`,
       keyFormulas: [
         {
-          label: 'From Tiny R^2 to Institutional Sharpe Ratio',
-          latex: String.raw`\text{IC} = \sqrt{R_{\text{OOS}}^2}, \qquad \text{Sharpe} \approx \sqrt{R_{\text{OOS}}^2 \cdot \text{BR}_{\text{eff}}} \cdot \text{TC}`,
-          intuition: 'Because noise averages out as 1/sqrt(BR) across hundreds of orthogonal stocks and trading horizons, a 0.1%–0.3% R^2 is extraordinarily profitable.',
+          label: 'From Tiny R^2 to Institutional Sharpe Ratio (Calibrated Forecasts)',
+          latex: String.raw`\text{IC}_{\text{Pearson}} = \sqrt{R_{\text{OOS}}^2} \; (R_{\text{OOS}}^2 > 0,\;\text{calibrated}), \qquad \text{Sharpe} \approx \sqrt{R_{\text{OOS}}^2 \cdot \text{BR}_{\text{eff}}} \cdot \text{TC}`,
+          intuition: 'For well-calibrated positive forecasts (note: uncalibrated models can have IC > 0 with R^2_OOS < 0, and Spearman IC ~ 0.955 * Pearson IC), a 0.1%–0.3% R^2 averages across BR independent bets into high Sharpe.',
         },
         {
           label: 'Cross-Sectional Rank-Gauss Feature Transform',
@@ -99,8 +101,8 @@ In **Purged Expanding/Rolling Walk-Forward CV**:
       keyFormulas: [
         {
           label: 'Exact Overlap / Purging Condition for Horizon-h Targets',
-          latex: String.raw`\text{Purge train sample } i \iff [t_i,\; t_i + h] \cap [t_{\text{val,start}},\; t_{\text{val,end}} + h] \neq \emptyset`,
-          intuition: 'No training observation whose label peeks into the validation period may remain in the training set.',
+          latex: String.raw`\text{Purge train sample } i \iff (t_i,\; t_i + h] \cap (t_{\text{val,start}},\; t_{\text{val,end}} + h] \neq \emptyset`,
+          intuition: 'Using half-open return-increment intervals (t, t+h], no training observation whose forward returns peek into the validation period may remain in the training set (t_i + h = t_val_start shares zero return increments).',
         },
         {
           label: 'Purged + Embargoed Walk-Forward Boundary',
@@ -121,11 +123,13 @@ def purged_walk_forward_splits(n_dates: int, n_splits: int = 5,
                                min_train: int = 252):
     """Yield (train_idx, test_idx) with strict purging of horizon-h overlapping labels."""
     usable = n_dates - min_train
-    test_size = usable // n_splits
+    step_size = usable // n_splits
     for k in range(n_splits):
-        test_start = min_train + k * test_size
-        test_end = min(n_dates, test_start + test_size)
-        # Purge: every training label [t, t + horizon] must finish before test_start
+        test_start = min_train + k * step_size
+        # Include any trailing remainder dates in the final fold instead of dropping them
+        test_end = n_dates if k == n_splits - 1 else min(n_dates, test_start + step_size)
+        # Purge: every training label (t, t + horizon] must finish before test_start
+        # (Here embargo acts as an extra conservative pre-test buffer; in K-Fold/CPCV it follows test_end.)
         train_end = max(0, test_start - horizon - embargo)
         train_idx = np.arange(0, train_end)
         test_idx = np.arange(test_start, test_end)
@@ -135,7 +139,7 @@ def purged_walk_forward_splits(n_dates: int, n_splits: int = 5,
 for fold, (tr, te) in enumerate(purged_walk_forward_splits(1000, n_splits=4, horizon=5, embargo=5)):
     print(f"Fold {fold}: train=[{tr[0]}..{tr[-1]}], gap={te[0]-tr[-1]-1}d, test=[{te[0]}..{te[-1]}]")`,
         explanation:
-          'Guarantees zero target-overlap leakage by enforcing an explicit horizon + embargo separation between the end of each expanding training fold and the start of the causal test fold.',
+          'Guarantees zero target-overlap leakage by keeping all trailing dates in the final fold and enforcing an explicit horizon + conservative pre-test embargo separation between expanding train and causal test folds (distinct from post-test embargo in bidirectional K-Fold/CPCV).',
       },
     },
     {
@@ -180,21 +184,27 @@ def fit_predict_ridge(X_train: np.ndarray, y_train: np.ndarray,
     beta = np.linalg.solve(A, b)
     return X_test @ beta
 
-rng = np.random.default_rng(19)
-n_tr, n_te, p = 20_000, 5_000, 15
-true_beta = np.zeros(p)
-true_beta[:3] = [0.025, -0.02, 0.015]  # Low-SNR true alpha (IC ~ 0.035)
-X_tr = rng.standard_normal((n_tr, p))
-y_tr = X_tr @ true_beta + rng.standard_normal(n_tr)
-X_te = rng.standard_normal((n_te, p))
-y_te = X_te @ true_beta + rng.standard_normal(n_te)
+def make_collinear_panel(rng: np.random.Generator, n: int) -> tuple[np.ndarray, np.ndarray]:
+    """Generate 2 latent alpha factors via 5 strongly collinear noisy proxies each (rho ~ 0.96) + 5 noise features."""
+    z = rng.standard_normal((n, 2))
+    blk1 = z[:, [0]] + 0.2 * rng.standard_normal((n, 5))
+    blk2 = z[:, [1]] + 0.2 * rng.standard_normal((n, 5))
+    noise = rng.standard_normal((n, 5))
+    X = np.hstack([blk1, blk2, noise])
+    # Low-SNR true alpha: Pearson IC ~ sqrt(0.03^2 + 0.025^2) = 0.039 (Spearman ~ 0.037)
+    y = 0.030 * z[:, 0] - 0.025 * z[:, 1] + rng.standard_normal(n)
+    return X, y
+
+rng = np.random.default_rng(4)
+X_tr, y_tr = make_collinear_panel(rng, n=1_500)
+X_te, y_te = make_collinear_panel(rng, n=20_000)
 
 for lam in [1e-3, 1e3, 1e4]:
     pred = fit_predict_ridge(X_tr, y_tr, X_te, lam=lam)
-    ic = spearmanr(pred, y_te).statistic
+    ic = float(spearmanr(pred, y_te).statistic)
     print(f"lambda={lam:7.1e} -> OOS Rank IC = {ic:.4f}")`,
         explanation:
-          'Demonstrates how strong L2 regularization improves out-of-sample Spearman Rank IC in a realistic 3.5%-IC weak-signal regime.',
+          'On collinear features (unlike isotropic i.i.d. X where Ridge merely rescales OLS and leaves Spearman rank order unchanged), strong L2 regularization damps small noisy singular values and lifts OOS Rank IC from 0.0095 (OLS, lambda=1e-3) to 0.0215 (1e3) and 0.0263 (1e4).',
       },
     },
     {
@@ -211,19 +221,19 @@ for lam in [1e-3, 1e3, 1e4]:
 3. **Deflated Sharpe Ratio (DSR — Bailey & López de Prado, 2014):**
    Physicists know the **Look-Elsewhere Effect**: if you search $M = 100$ independent candidate strategies (or hyperparameter grids) on pure random noise, the maximum spurious Sharpe ratio you will stumble upon by pure luck is:
    $$\widehat{\text{SR}}_0(M) \approx \sqrt{\operatorname{Var}(\{\widehat{\text{SR}}_m\})}\left[(1 - \gamma_{\text{EM}})\Phi^{-1}\!\left(1 - \frac{1}{M}\right) + \gamma_{\text{EM}}\Phi^{-1}\!\left(1 - \frac{1}{M e}\right)\right]$$
-   where $\gamma_{\text{EM}} \approx 0.5772$ is the Euler-Mascheroni constant! Furthermore, non-Gaussian skewness $\hat{\gamma}_3$ and kurtosis $\hat{\gamma}_4$ inflate the variance of the sample Sharpe estimator (Lo / Mertens formula):
-   $$\operatorname{Var}(\widehat{\text{SR}}) = \frac{1 - \hat{\gamma}_3 \widehat{\text{SR}} + \frac{\hat{\gamma}_4 - 1}{4}\widehat{\text{SR}}^2}{T - 1}$$
-   The **Deflated Sharpe Ratio** $\text{DSR} = \Phi\!\left(\frac{\widehat{\text{SR}} - \widehat{\text{SR}}_0(M)}{\sqrt{\operatorname{Var}(\widehat{\text{SR}})}}\right)$ returns the posterior probability that your best backtest's true Sharpe is genuinely positive after correcting for both fat tails and $M$ trials of data-mining!`,
+   where $\gamma_{\text{EM}} \approx 0.5772$ is the Euler-Mascheroni constant! Furthermore, non-Gaussian skewness $\hat{\gamma}_3$ and **raw (Pearson, non-excess) kurtosis** $\hat{\gamma}_4$ ($\text{Gaussian} = 3$, *not* excess kurtosis) inflate the variance of the **non-annualized (per-bar)** sample Sharpe estimator (Lo / Mertens formula):
+   $$\operatorname{Var}(\widehat{\text{SR}}) = \frac{1 - \hat{\gamma}_3 \widehat{\text{SR}} + \frac{\hat{\gamma}_4 - 1}{4}\widehat{\text{SR}}^2}{T - 1} \qquad (\widehat{\text{SR}}\text{ must be per-bar, NOT annualized!})$$
+   The **Deflated Sharpe Ratio** $\text{DSR} = \Phi\!\left(\frac{\widehat{\text{SR}} - \widehat{\text{SR}}_0(M)}{\sqrt{\operatorname{Var}(\widehat{\text{SR}})}}\right)$ (with both $\widehat{\text{SR}}$ and $\widehat{\text{SR}}_0(M)$ in **per-bar** units) is a **frequentist** $1 - p$-value testing the one-sided null hypothesis $H_0: \text{SR} \le \widehat{\text{SR}}_0(M)$ after correcting for fat tails, skewness, and $M$ trials of data-mining. *(Note: it is **not** a Bayesian posterior probability that true Sharpe is positive, which would also require specifying a prior probability $\mathbb{P}(H_1)$ of genuine alpha!)*`,
       keyFormulas: [
         {
-          label: 'Mertens Non-Normal Sharpe Ratio Standard Error',
-          latex: String.raw`\text{SE}(\widehat{\text{SR}}) = \sqrt{\frac{1 - \hat{\gamma}_3\,\widehat{\text{SR}} + \frac{\hat{\gamma}_4 - 1}{4}\widehat{\text{SR}}^2}{T - 1}}`,
-          intuition: 'Negatively skewed, fat-tailed strategies (like short-vol or unhedged carry) have far higher Sharpe uncertainty than Gaussian strategies of the same length T.',
+          label: 'Mertens Non-Normal Per-Bar Sharpe Ratio Standard Error',
+          latex: String.raw`\text{SE}(\widehat{\text{SR}}) = \sqrt{\frac{1 - \hat{\gamma}_3\,\widehat{\text{SR}} + \frac{\hat{\gamma}_4 - 1}{4}\widehat{\text{SR}}^2}{T - 1}} \quad (\text{per-bar }\widehat{\text{SR}};\; \hat{\gamma}_4 = \text{Pearson kurtosis})`,
+          intuition: 'Always plug non-annualized per-bar SR and raw Pearson kurtosis (Gaussian = 3, not excess kurtosis) into Mertens SE. Negatively skewed, fat-tailed strategies carry much wider Sharpe uncertainty.',
         },
         {
-          label: 'Deflated Sharpe Ratio (DSR)',
-          latex: String.raw`\text{DSR} = \Phi\!\left(\frac{\widehat{\text{SR}} - \widehat{\text{SR}}_0(M)}{\text{SE}(\widehat{\text{SR}})}\right)`,
-          intuition: 'Quantifies the probability that your discovered Sharpe exceeds the extreme-value benchmark expected from trying M random strategies.',
+          label: 'Deflated Sharpe Ratio (DSR — Frequentist 1 - p vs. SR_0)',
+          latex: String.raw`\text{DSR} = \Phi\!\left(\frac{\widehat{\text{SR}} - \widehat{\text{SR}}_0(M)}{\text{SE}(\widehat{\text{SR}})}\right) \quad (\text{per-bar }\widehat{\text{SR}},\,\widehat{\text{SR}}_0)`,
+          intuition: 'Frequentist one-sided test statistic (1 - p-value) against H_0: SR <= SR_0(M) accounting for M trials and non-normal returns (not a Bayesian posterior probability).',
         },
       ],
       pitfallCallout: {
@@ -254,14 +264,14 @@ def deflated_sharpe_ratio(returns: np.ndarray, n_trials: int = 1,
 
     se_sr = np.sqrt(max(1e-12, (1.0 - g3 * sr_bar + 0.25 * (g4 - 1.0) * sr_bar**2) / (T - 1)))
     dsr = float(norm.cdf((sr_bar - sr0) / se_sr))
-    return {"ann_sr": sr_bar * np.sqrt(252), "ann_sr0": sr0 * np.sqrt(252), "dsr": dsr}
+    return {"ann_sr": float(sr_bar * np.sqrt(252)), "ann_sr0": float(sr0 * np.sqrt(252)), "dsr": dsr}
 
-rng = np.random.default_rng(1)
-daily_r = rng.normal(0.0007, 0.01, size=504)  # ~1.1 annualized SR over 2 years
+rng = np.random.default_rng(4)
+daily_r = rng.normal(0.0007, 0.01, size=504)  # ~1.10 realized annualized SR over 2 years
 print("1 trial  :", {k: round(v, 3) for k, v in deflated_sharpe_ratio(daily_r, n_trials=1).items()})
 print("100 trials:", {k: round(v, 3) for k, v in deflated_sharpe_ratio(daily_r, n_trials=100).items()})`,
         explanation:
-          'Shows how an apparent 1.1 annualized Sharpe over 2 years looks decent on a single test (DSR > 0.90) but collapses once penalized for searching 100 candidate models.',
+          'Shows how a realized 1.103 annualized Sharpe over 2 years looks decent on a single test (DSR = 0.940 > 0.90) but collapses to DSR = 0.166 (hurdle ann_sr0 = 1.791) once penalized for searching 100 independent noise trials.',
       },
     },
   ],
@@ -298,7 +308,7 @@ print("100 trials:", {k: round(v, 3) for k, v in deflated_sharpe_ratio(daily_r, 
       prompt: String.raw`Two trading strategies both exhibit an annualized Sharpe ratio of $1.50$ over $T = 756$ daily returns (3 years), each discovered on the very first hypothesis ($M = 1$). Strategy A has Gaussian returns ($\gamma_3 = 0, \gamma_4 = 3$), while Strategy B is a short-volatility strategy with $\gamma_3 = -2.5$ and $\gamma_4 = 15$. Which statement is true about their statistical significance?`,
       options: [
         String.raw`Both have identical $t$-statistics because $\widehat{\text{SR}}$ and $T$ are identical.`,
-        String.raw`Strategy B has a LARGER Sharpe standard error and LOWER Deflated Sharpe Ratio because both negative skewness ($-\gamma_3 \widehat{\text{SR}} > 0$) and excess kurtosis ($\frac{\gamma_4 - 1}{4}\widehat{\text{SR}}^2$) inflate $\operatorname{Var}(\widehat{\text{SR}})$.`,
+        String.raw`Strategy B has a LARGER Sharpe standard error and LOWER Deflated Sharpe Ratio because both negative skewness ($-\gamma_3 \widehat{\text{SR}} > 0$) and heavy-tailed raw (Pearson) kurtosis ($\frac{\gamma_4 - 1}{4}\widehat{\text{SR}}^2$) inflate $\operatorname{Var}(\widehat{\text{SR}})$.`,
         String.raw`Strategy B has a SMALLER Sharpe standard error because negative skewness reduces upside variance.`,
         String.raw`Kurtosis only affects the Sharpe variance if $\widehat{\text{SR}} = 0$.`,
       ],
@@ -388,7 +398,7 @@ def compute_deflated_sharpe(daily_returns: np.ndarray, n_trials: int) -> float:
     se = np.sqrt(max(1e-12, (1.0 - g3 * sr + 0.25 * (g4 - 1.0) * sr**2) / (T - 1.0)))
     return float(norm.cdf((sr - sr0) / se))
 `,
-    mathHintLatex: String.raw`t_{\text{train,max}} + h + e < t_{\text{test,min}}, \qquad \text{DSR} = \Phi\!\left(\frac{\widehat{\text{SR}} - \widehat{\text{SR}}_0(M)}{\sqrt{\frac{1 - \hat{\gamma}_3\widehat{\text{SR}} + \frac{\hat{\gamma}_4 - 1}{4}\widehat{\text{SR}}^2}{T - 1}}}\right)`,
+    mathHintLatex: String.raw`t_{\text{train,max}} + h + e < t_{\text{test,min}}, \qquad \text{DSR} = \Phi\!\left(\frac{\widehat{\text{SR}} - \widehat{\text{SR}}_0(M)}{\sqrt{\frac{1 - \hat{\gamma}_3\widehat{\text{SR}} + \frac{\hat{\gamma}_4 - 1}{4}\widehat{\text{SR}}^2}{T - 1}}}\right) \; (\text{per-bar }\widehat{\text{SR}},\,\widehat{\text{SR}}_0)`,
     verificationCommand: String.raw`python -m unittest quantlab.tests.test_capstone.TestCapstonePipeline.test_03_purged_cv_zero_overlap_invariants quantlab.tests.test_capstone.TestCapstonePipeline.test_08_backtest_and_dsr_bounds -v`,
   },
 };

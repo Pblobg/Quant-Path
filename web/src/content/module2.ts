@@ -10,7 +10,7 @@ export const module2: CourseModule = {
   estimatedHours: 6,
   measureTag: 'Q-Measure (Pricing)',
   simulatorId: 'delta-hedging',
-  simulatorBrief: String.raw`Simulate Monte Carlo paths of a short European call dynamically delta-hedged at discrete rebalancing intervals $\Delta t$. Vary rebalancing frequency, proportional transaction cost $k$, and realized-vs-implied volatility mismatch ($\sigma_{\text{real}} \neq \sigma_{\text{imp}}$) to inspect the P&L histogram, hedging variance scaling $\propto \Delta t$, and Leland effective volatility shift.`,
+  simulatorBrief: String.raw`Simulate 120 Monte Carlo paths of a short ATM 6-month European call ($S_0 = K = 100$, $T = 0.5$, $r = 3\%$) dynamically delta-hedged over $N$ discrete steps ($\Delta t = T/N$). Vary rebalance steps $N$, realized vs. implied volatility ($\sigma_{\text{real}}, \sigma_{\text{imp}}$), one-way proportional cost $k$ (bps), and the **Leland Modified Vol** toggle to inspect the terminal P&L histogram, sample spot vs. $\Delta_t$ trajectory, and the trade-off curve of replication Std ($\propto N^{-1/2}$, i.e., variance $\propto \Delta t$) against mean cost drag ($\propto k\sqrt{N}$).`,
   physicsBridge: {
     physicsConcept: '1D Heat / Diffusion Equation & Feynman-Kac Path Integral',
     physicsEquationLatex: String.raw`\frac{\partial u}{\partial \tau} = \frac{\partial^2 u}{\partial x^2}, \qquad u(x,\tau) = \int_{-\infty}^{\infty} \frac{e^{-(x-y)^2/(4\tau)}}{\sqrt{4\pi\tau}}\,u(y,0)\,dy`,
@@ -24,7 +24,7 @@ export const module2: CourseModule = {
       title: '2.1 Self-Financing Delta Hedge, Why Physical Drift Cancels & the Heat Equation Map',
       markdownAndMath: String.raw`Every physics graduate recognizes the Black-Scholes PDE immediately—it is a backward parabolic diffusion equation. What makes it financially miraculous is *how* the physical drift $\mu$ disappears completely.
 
-Suppose an asset follows $dS_t = \mu S_t\,dt + \sigma S_t\,dW_t^{\mathbb{P}}$, and we hold a hedged portfolio $\Pi_t = V(S_t, t) - \Delta_t S_t$ consisting of one option and $-\Delta_t$ shares. By Ito's lemma:
+Suppose an asset follows $dS_t = \mu S_t\,dt + \sigma S_t\,dW_t^{\mathbb{P}}$, and we hold a hedged **self-financing** portfolio consisting of one option, $-\Delta_t$ shares, and a cash account funded at rate $r$. Because share rebalances are financed internally from the cash account (holding $\Delta_t$ fixed across $[t, t+dt]$, so the rebalancing terms $-S_t\,d\Delta_t - d\langle \Delta, S\rangle_t$ cancel against the cash-account change), the net differential of $\Pi_t = V(S_t, t) - \Delta_t S_t$ by Ito's lemma is:
 
 $$d\Pi_t = \left(\frac{\partial V}{\partial t} + \frac{1}{2}\sigma^2 S_t^2 \frac{\partial^2 V}{\partial S^2}\right)dt + \left(\frac{\partial V}{\partial S} - \Delta_t\right)dS_t$$
 
@@ -39,26 +39,26 @@ $$\Theta + \frac{1}{2}\sigma^2 S^2 \Gamma = 0$$
 Every option desk lives by this **Theta-Gamma conservation law**: being long convexity ($\Gamma > 0$) requires paying time decay ($\Theta < 0$) at the exact fair breakeven variance rate $\sigma^2$.
 
 **Exact Reduction to the 1D Heat Equation:**
-Set time-to-maturity $\tau = \frac{1}{2}\sigma^2(T - t)$, log-moneyness $x = \ln(S/K)$, and $q = \frac{2r}{\sigma^2}$. Factoring out the drift and discounting via
+Set dimensionless scaled diffusion time $\tilde{\tau} = \frac{1}{2}\sigma^2(T - t)$, log-moneyness $x = \ln(S/K)$, and $q = \frac{2r}{\sigma^2}$. Factoring out the drift and discounting via
 
-$$V(S,t) = K\, e^{-\frac{1}{2}(q-1)x - \frac{1}{4}(q+1)^2 \tau}\, u(x, \tau)$$
+$$V(S,t) = K\, e^{-\frac{1}{2}(q-1)x - \frac{1}{4}(q+1)^2 \tilde{\tau}}\, u(x, \tilde{\tau})$$
 
-transforms the Black-Scholes PDE identically into the canonical Heat Equation $\partial_\tau u = \partial_{xx} u$. Convolving the transformed payoff $u(x,0) = \max(e^{\frac{1}{2}(q+1)x} - e^{\frac{1}{2}(q-1)x}, 0)$ with the Gaussian heat kernel directly produces the closed-form Black-Scholes formula!`,
+transforms the Black-Scholes PDE identically into the canonical Heat Equation $\partial_{\tilde{\tau}} u = \partial_{xx} u$. For a **European call** payoff $V(S, T) = \max(S - K, 0)$, convolving the transformed initial condition $u(x,0) = \max(e^{\frac{1}{2}(q+1)x} - e^{\frac{1}{2}(q-1)x}, 0)$ with the Gaussian heat kernel directly produces the closed-form Black-Scholes call formula!`,
       keyFormulas: [
         {
           label: 'Black-Scholes Call Formula & Greeks',
-          latex: String.raw`C = S\Phi(d_1) - K e^{-r\tau}\Phi(d_2), \quad d_{1,2} = \frac{\ln(S/K) + (r \pm \frac{1}{2}\sigma^2)\tau}{\sigma\sqrt{\tau}}, \quad \Gamma = \frac{\phi(d_1)}{S\sigma\sqrt{\tau}}`,
-          intuition: 'Phi(d_1) is the hedge ratio (delta), Phi(d_2) is the Q-measure exercise probability, and Gamma peaks sharply near-the-money as expiry approaches.',
+          latex: String.raw`C = S\Phi(d_1) - K e^{-r\tau}\Phi(d_2), \quad d_{1,2} = \frac{\ln(S/K) + (r \pm \frac{1}{2}\sigma^2)\tau}{\sigma\sqrt{\tau}}, \quad \Gamma = \frac{\phi(d_1)}{S\sigma\sqrt{\tau}} \quad (\tau = T - t)`,
+          intuition: 'Here tau = T - t is unscaled time-to-maturity (distinct from scaled diffusion time above). Phi(d_1) is the hedge ratio (delta), Phi(d_2) is the Q-measure exercise probability, and Gamma peaks sharply near-the-money as expiry approaches.',
         },
         {
           label: 'The Fundamental Trading Identity (P&L Attribution)',
-          latex: String.raw`d\Pi_t^{\text{hedged}} = \frac{1}{2}\Gamma_t S_t^2 \left(\sigma_{\text{real},t}^2 - \sigma_{\text{imp}}^2\right)dt`,
-          intuition: 'If you buy an option at implied vol sigma_imp and continuously delta-hedge at sigma_imp, your locked-in P&L is proportional to Gamma times (realized variance minus implied variance).',
+          latex: String.raw`d\Pi_t^{\text{hedged}} - r\Pi_t^{\text{hedged}}\,dt = \frac{1}{2}\Gamma_t^{\text{imp}} S_t^2 \left(\sigma_{\text{real},t}^2 - \sigma_{\text{imp}}^2\right)dt \quad \text{(for } r=0:\; d\Pi_t^{\text{hedged}} = \text{RHS)}`,
+          intuition: 'For a self-financing long option purchased and continuously delta-hedged at sigma_imp, excess-over-risk-free P&L accrues strictly as half dollar-Gamma times (realized minus implied variance); terminal P&L compounds each increment by exp(r(T - t)).',
         },
       ],
       pitfallCallout: {
         title: 'Delta-Hedging at Implied Vol vs. Realized Vol Gives Different Pathwise P&L',
-        body: String.raw`In the fundamental trading identity, if you buy a cheap option ($\sigma_{\text{imp}} < \sigma_{\text{real}}$) and hedge using **implied volatility** $\sigma_{\text{imp}}$, your P&L accrues smoothly and strictly positively along every path: $\int_0^T \frac{1}{2}\Gamma^{\text{imp}} S^2 (\sigma_{\text{real}}^2 - \sigma_{\text{imp}}^2)\,dt$. However, the total dollar P&L is **path-dependent** because $\Gamma^{\text{imp}}(S_t, t)$ vanishes if spot wanders far out-of-the-money! Conversely, hedging with true $\sigma_{\text{real}}$ locks in a deterministic dollar profit $C(\sigma_{\text{real}}) - C(\sigma_{\text{imp}})$ upfront, at the cost of noisy mark-to-market swings along the path.`,
+        body: String.raw`In the fundamental trading identity, if you buy a cheap option ($\sigma_{\text{imp}} < \sigma_{\text{real}}$) and continuously hedge using **implied volatility** $\sigma_{\text{imp}}$, your terminal P&L accrues smoothly and strictly positively along every path: $\int_0^T e^{r(T-t)}\frac{1}{2}\Gamma^{\text{imp}} S_t^2 (\sigma_{\text{real}}^2 - \sigma_{\text{imp}}^2)\,dt$ (with $e^{r(T-t)} = 1$ when $r = 0$). However, the total dollar P&L is **path-dependent** because $\Gamma^{\text{imp}}(S_t, t)$ vanishes if spot wanders far out-of-the-money! Conversely, hedging with true constant $\sigma_{\text{real}}$ locks in a deterministic present-value profit $C(\sigma_{\text{real}}) - C(\sigma_{\text{imp}})$ upfront (or $e^{rT}[C(\sigma_{\text{real}}) - C(\sigma_{\text{imp}})]$ at maturity $T$), at the cost of noisy mark-to-market swings along the path.`,
       },
       pythonSnippet: {
         title: 'Vectorized Black-Scholes Pricing & Analytical Greeks',
@@ -116,8 +116,8 @@ Look closely at the distribution of $-(Z_t^2 - 1)$:
         },
       ],
       pitfallCallout: {
-        title: 'Pin Risk Near Expiry Breaks O(sqrt(dt)) Scaling',
-        body: String.raw`For an at-the-money option near expiration ($S_t \approx K, T - t \to 0$), $\Gamma_t \sim (T-t)^{-1/2}$, so $\Gamma_t^2 \sim (T-t)^{-1}$ is **logarithmically non-integrable** at $t = T$! That means ATM delta jumps discontinuously between $0$ and $1$ right at expiry—known as **pin risk** on options desks. Real market makers cap hedge bands or unwind short-dated ATM gamma before expiration.`,
+        title: 'Pin Risk Near Expiry: Conditional Divergence vs. Digital Option Breakdown',
+        body: String.raw`For a vanilla call/put pinned right at the strike ($S_t \approx K, T - t \to 0$), $\Gamma_t \sim (T-t)^{-1/2}$, so **pointwise/conditional** on staying ATM, $\Gamma_t^2 \sim (T-t)^{-1}$ is logarithmically non-integrable at $t = T$ (creating acute **pin risk** as delta snaps between $0$ and $1$). **Unconditionally**, however, the probability of landing inside the high-Gamma zone $|S_t - K| \sim K\sigma\sqrt{T-t}$ shrinks as $\mathcal{O}(\sqrt{T-t})$, so $\mathbb{E}[\Gamma_t^2 S_t^4] = \mathcal{O}((T-t)^{-1/2})$ **remains integrable** and global $\operatorname{Std}(\text{P\&L}_T) = \mathcal{O}(\sqrt{\Delta t})$ still holds for vanilla calls and puts! Discontinuous payoffs (**digital / barrier** options, where $\Gamma_t \sim (T-t)^{-1}$) are what genuinely break $\mathcal{O}(\sqrt{\Delta t})$ scaling down to $\mathcal{O}(\Delta t^{1/4})$.`,
       },
       pythonSnippet: {
         title: 'Verifying Discrete Hedging Error Scaling with Rebalancing Steps N',
@@ -179,7 +179,7 @@ Notice that the expected cost per unit time $\frac{1}{2}\left(k\sqrt{\frac{8}{\p
 
 $$\sigma_{\text{Leland}}^2 = \sigma^2 \left(1 \pm \text{Le}\right), \qquad \text{Le} = \sqrt{\frac{2}{\pi}} \frac{2k}{\sigma\sqrt{\Delta t}} = \sqrt{\frac{8}{\pi}} \frac{k}{\sigma\sqrt{\Delta t}}$$
 
-Use the $+$ sign when **selling** (replicating a short call/put, where you must charge *more* to cover costs) and the $-$ sign when **buying** (where costs reduce what you can pay). This directly explains why real options have a **bid-ask spread in implied volatility**! Furthermore, balancing replication variance ($\propto \Delta t$) against transaction cost ($\propto k/\sqrt{\Delta t}$) yields **Whalley-Wilmott no-trade bands** around Black-Scholes delta: only trade when $|\Delta_{\text{held}} - \Delta_{\text{BS}}| > \delta^* \propto \left(\frac{3 k S \Gamma^2}{2 \gamma_{\text{risk}}}\right)^{1/3}$.`,
+Use the $+$ sign when **selling** (replicating a short call/put, where you must charge *more* to cover costs) and the $-$ sign when **buying** (where costs reduce what you can pay). This directly explains why real options have a **bid-ask spread in implied volatility**! Furthermore, balancing replication variance ($\propto \Delta t$) against transaction cost ($\propto k/\sqrt{\Delta t}$) under CARA utility $U(W) = -e^{-\gamma_{\text{aversion}} W}$ yields **Whalley-Wilmott no-trade bands** around Black-Scholes delta: only trade when $|\Delta_{\text{held}} - \Delta_{\text{BS}}| > \delta^* \propto \left(\frac{3 k S \Gamma^2}{2 \gamma_{\text{aversion}}}\right)^{1/3}$, where $\gamma_{\text{aversion}}$ has units of $\$^{-1}$ (making $\delta^*$ dimensionless).`,
       keyFormulas: [
         {
           label: 'Leland Number & Adjusted Volatility',
@@ -189,7 +189,7 @@ Use the $+$ sign when **selling** (replicating a short call/put, where you must 
         {
           label: 'Whalley-Wilmott Optimal Hedge Bandwidth',
           latex: String.raw`\delta^* = \left(\frac{3}{2}\frac{e^{-r(T-t)} k S \Gamma^2}{\gamma_{\text{aversion}}}\right)^{1/3}`,
-          intuition: 'Instead of hedging on a fixed clock, institutional desks hedge on a move-based band proportional to k^(1/3) and Gamma^(2/3).',
+          intuition: String.raw`Here $\gamma_{\text{aversion}}$ is CARA absolute risk aversion (units $\$^{-1}$), $k$ is one-way proportional cost, and $S\Gamma^2$ has units $\$^{-1}$, making $\delta^*$ dimensionless. Institutional desks hedge on a move-based band proportional to $k^{1/3}\Gamma^{2/3}$.`,
         },
       ],
       pitfallCallout: {
@@ -232,13 +232,13 @@ The canonical physics-friendly continuous-time model is **Heston's Stochastic Vo
 $$dS_t = r S_t\,dt + \sqrt{v_t} S_t\,dW_t^{(1)}$$
 $$dv_t = \kappa(\theta - v_t)\,dt + \xi \sqrt{v_t}\,dW_t^{(2)}, \qquad d\langle W^{(1)}, W^{(2)} \rangle_t = \rho\,dt$$
 
-Here $v_t$ follows a mean-reverting Cox-Ingersoll-Ross (CIR) square-root diffusion with long-run variance $\theta$, mean-reversion speed $\kappa$, and vol-of-vol $\xi$. Provided the **Feller condition** $2\kappa\theta > \xi^2$ holds, $v_t$ stays strictly positive. Because Heston belongs to the affine diffusion family, its log-characteristic function $\phi(u) = \mathbb{E}^{\mathbb{Q}}[e^{iu\ln S_T}]$ has a closed-form analytical solution, enabling millisecond pricing via Fourier inversion (Carr-Madan FFT or COS method).
+Here $v_t$ follows a mean-reverting Cox-Ingersoll-Ross (CIR) square-root diffusion with long-run variance $\theta$, mean-reversion speed $\kappa$, and vol-of-vol $\xi$. Provided the **Feller condition** $2\kappa\theta \ge \xi^2$ holds (with $v_0 > 0$), $v_t$ stays strictly positive almost surely (in equity markets, calibrated parameters frequently *violate* Feller, requiring careful discretization schemes such as full-truncation Euler). Because Heston belongs to the affine diffusion family, the **characteristic function of the log-price** $\phi(u) = \mathbb{E}^{\mathbb{Q}}[e^{iu\ln S_T}]$ (and its logarithm, the cumulant-generating function) has a closed-form analytical solution, enabling millisecond pricing via Fourier inversion (Carr-Madan FFT, Lewis, or COS method).
 
 Finally, remember **Dupire's Local Volatility** theorem: one can also match *any* arbitrage-free static surface $\sigma_{\text{imp}}(K,T)$ exactly with a deterministic state-dependent volatility $\sigma_{\text{loc}}(S,t)$. Why do desks still need stochastic vol like Heston or SABR? Because local vol predicts that the smile will *flatten* in the future and gives wrong forward-starting option prices and wrong hedge ratios (Vanna/Volga dynamics).`,
       keyFormulas: [
         {
           label: 'Heston Coupled SDE System & Feller Condition',
-          latex: String.raw`dv_t = \kappa(\theta - v_t)\,dt + \xi\sqrt{v_t}\,dW_t^{(2)}, \qquad 2\kappa\theta > \xi^2`,
+          latex: String.raw`dv_t = \kappa(\theta - v_t)\,dt + \xi\sqrt{v_t}\,dW_t^{(2)}, \qquad 2\kappa\theta \ge \xi^2`,
           intuition: 'Mean-reverting stochastic variance coupled to spot via correlation rho: rho < 0 tilts the implied vol smile into an equity skew; xi bends the wings upward.',
         },
         {
@@ -249,7 +249,10 @@ Finally, remember **Dupire's Local Volatility** theorem: one can also match *any
       ],
       pitfallCallout: {
         title: 'Using Naive Black-Scholes Delta When the Vol Smile Moves with Spot',
-        body: String.raw`Under a downward-sloping equity skew ($\frac{\partial \sigma_{\text{imp}}}{\partial S} < 0$, "sticky-strike" vs. "sticky-delta"), total option sensitivity is **not** just Black-Scholes delta: $\Delta_{\text{total}} = \Delta_{\text{BS}} + \mathcal{V}_{\text{BS}}\frac{\partial \sigma_{\text{imp}}}{\partial S}$. Ignoring the **Vega-skew (minimum-variance delta)** correction systematically causes equity option market makers to over-hedge upside moves and under-hedge crashes!`,
+        body: String.raw`Be careful to distinguish **static strike skew** ($\frac{\partial \sigma_{\text{imp}}}{\partial K} < 0$ for equities) from **spot-vol co-movement** at fixed strike $K$ ($\frac{\partial \sigma_{\text{imp}}(K)}{\partial S}$):
+- Under **sticky-strike**, $\frac{\partial \sigma_{\text{imp}}(K)}{\partial S} = 0$, so $\Delta_{\text{total}} = \Delta_{\text{BS}}$.
+- Under **sticky-delta** (sticky-moneyness, $\sigma_{\text{imp}} = f(K/S)$), $\frac{\partial \sigma_{\text{imp}}(K)}{\partial S} = -\frac{K}{S}\frac{\partial \sigma_{\text{imp}}}{\partial K} > 0$, which **raises** call delta above $\Delta_{\text{BS}}$.
+- Negative co-movement $\mathbb{E}[d\sigma_{\text{imp}}(K)\mid dS]/dS < 0$ occurs when the skew-stickiness ratio satisfies $\text{SSR} > 1$ (e.g., stochastic vol with negative leverage $\rho < 0$, or short-dated local vol), yielding a **minimum-variance delta** $\Delta_{\text{MV}} = \Delta_{\text{BS}} + \mathcal{V}_{\text{BS}}\frac{\operatorname{Cov}(d\sigma_{\text{imp}}, dS)}{\operatorname{Var}(dS)} < \Delta_{\text{BS}}$. Because this shifts delta uniformly downward for both calls and puts ($\mathcal{V}_{\text{BS}} > 0$), naive $\Delta_{\text{BS}}$ **over-hedges calls** ($\Delta_{\text{BS}} > \Delta_{\text{MV}}$) and **under-hedges puts** ($|\Delta_{\text{BS}}| < |\Delta_{\text{MV}}|$) in *both* directions—leaving a short-option dealer net long spot delta.`,
       },
       pythonSnippet: {
         title: 'Simulating Heston Paths (Full Truncation Euler) & Extracting Implied Vol Skew',
@@ -264,6 +267,8 @@ def bs_call(S, K, T, r, sig):
 
 def heston_iv_smile(strikes, S0=100.0, T=0.5, r=0.03, v0=0.04, kappa=2.0,
                     theta=0.04, xi=0.5, rho=-0.7, n_paths=40_000, n_steps=100):
+    # Note: 2*kappa*theta = 0.16 < xi^2 = 0.25 intentionally violates Feller
+    # (typical for equity calibrations), illustrating why full truncation is required.
     rng = np.random.default_rng(7)
     dt = T / n_steps
     logS = np.full(n_paths, np.log(S0))
@@ -286,7 +291,7 @@ ks = [85, 92, 100, 108, 115]
 print("Strikes:", ks)
 print("Heston IVs (%):", np.round(100 * heston_iv_smile(ks), 2))`,
         explanation:
-          'Uses Lord-Koekkoek-Van Dijk full-truncation Euler discretization for Heston with rho = -0.7 and inverts Black-Scholes via Brent root-finding to display the downward equity implied vol skew.',
+          'Uses Lord-Koekkoek-van Dijk full-truncation Euler discretization for Heston with rho = -0.7 (note 2*kappa*theta = 0.16 < xi^2 = 0.25 realistically violates the Feller condition) and inverts Black-Scholes via Brent root-finding to display the downward equity implied vol skew.',
       },
     },
   ],
@@ -346,107 +351,139 @@ print("Heston IVs (%):", np.round(100 * heston_iv_smile(ks), 2))`,
   ],
   codeLab: {
     id: 'm2-lab-delta-hedge',
-    title: 'Implement Discrete Delta-Hedging Engine with Proportional Transaction Costs',
-    repoPath: 'quantlab/core/hedging.py',
+    title: 'Implement Leland Vol & Discrete Delta-Hedging Engine (Exercises 1.4–1.5)',
+    repoPath: 'quantlab/projects/p1_delta_hedging_vol/exercises.py',
     objective:
-      'Build a vectorized Monte Carlo delta-hedging simulator that tracks cash, stock inventory, proportional spread costs, and terminal replication P&L for a short European call option.',
+      'Complete `leland_modified_vol` (Exercise 1.4) and `run_discrete_delta_hedge` (Exercise 1.5) in `quantlab/projects/p1_delta_hedging_vol/exercises.py`. Pre-built library equivalents live in `quantlab/core/hedging.py` (`leland_adjusted_volatility` and `simulate_delta_hedging`, verified by `python -m unittest quantlab.tests.test_projects.TestProject1HedgingAndVol -v`). The verification command below directly compares your `exercises.py` output against `solutions.py` (use `py -3` on Windows).',
     starterCode: `import numpy as np
 from scipy.stats import norm
 
-
-def bs_call_price_delta(S: np.ndarray, K: float, tau: float, r: float, sigma: float):
-    if tau <= 1e-12:
-        return np.maximum(S - K, 0.0), (S > K).astype(float)
-    sqrt_tau = np.sqrt(tau)
-    d1 = (np.log(S / K) + (r + 0.5 * sigma**2) * tau) / (sigma * sqrt_tau)
-    d2 = d1 - sigma * sqrt_tau
-    price = S * norm.cdf(d1) - K * np.exp(-r * tau) * norm.cdf(d2)
-    delta = norm.cdf(d1)
-    return price, delta
+from quantlab.data.synthetic_market import simulate_gbm
 
 
-def run_delta_hedge_mc(
-    S0: float,
-    K: float,
-    T: float,
-    r: float,
-    sigma_real: float,
-    sigma_hedge: float,
-    n_steps: int,
+def leland_modified_vol(sigma: float, dt: float, cost_rate: float) -> float:
+    """Exercise 1.4: Leland (1985) short-call modified volatility for one-way cost_rate."""
+    # TODO: If cost_rate <= 0 return float(sigma), else sigma * sqrt(1 + Le)
+    #       where Le = sqrt(8 / pi) * cost_rate / (sigma * sqrt(dt))
+    raise NotImplementedError("Exercise 1.4: Implement Leland's modified volatility.")
+
+
+def run_discrete_delta_hedge(
+    S0: float = 100.0,
+    K: float = 100.0,
+    T: float = 0.5,
+    r: float = 0.03,
+    sigma: float = 0.20,
+    n_steps: int = 50,
     n_paths: int = 2000,
-    cost_bps: float = 0.0,
+    cost_rate: float = 0.0,
+    use_leland: bool = False,
     seed: int = 42,
-) -> dict[str, np.ndarray]:
-    """Simulate a short call dynamically delta-hedged over n_steps with proportional cost k."""
-    rng = np.random.default_rng(seed)
-    dt = T / n_steps
-    k = cost_bps * 1e-4
-
-    # TODO: Initialize S, cash (collect call premium at sigma_hedge), initial delta hedge & cost
-    # TODO: Loop over steps 1..n_steps-1: evolve S under sigma_real, accrue cash at exp(r*dt),
-    #       recompute delta at sigma_hedge, trade (new_delta - delta), deduct proportional cost k * S * |dDelta|
-    # TODO: At maturity T, evolve final step, settle payoff max(S_T - K, 0), liquidate shares
-    raise NotImplementedError("Complete the discrete delta-hedging simulator")
+) -> dict[str, object]:
+    """Exercise 1.5: Simulate self-financing discrete delta-hedging of a short call."""
+    # TODO 1: Set dt = T / n_steps and hedging_vol via leland_modified_vol if use_leland and cost_rate > 0
+    # TODO 2: Simulate paths using simulate_gbm(s0=S0, mu=r, sigma=sigma, T=T, n_steps=n_steps, n_paths=n_paths, seed=seed)
+    # TODO 3: Collect initial call premium at hedging_vol, establish Delta_0, debit init_cost = cost_rate * |Delta_0| * S0
+    # TODO 4: Loop steps 1..n_steps-1: grow cash by exp(r*dt), rebalance Delta_t, debit dDelta * S_t + cost_rate * |dDelta| * S_t
+    # TODO 5: At maturity T: grow cash, unwind Delta at cost_rate * |Delta| * S_T, settle max(S_T - K, 0)
+    # TODO 6: Return dict with keys: pnl, mean_pnl, std_pnl, var_pnl, rmse_pnl,
+    #         mean_tx_cost, initial_premium, hedging_vol, dt, n_steps
+    raise NotImplementedError("Exercise 1.5: Implement discrete delta-hedging simulator.")
 `,
     solutionCode: `import numpy as np
 from scipy.stats import norm
 
+from quantlab.data.synthetic_market import simulate_gbm
 
-def bs_call_price_delta(S: np.ndarray, K: float, tau: float, r: float, sigma: float):
-    if tau <= 1e-12:
-        return np.maximum(S - K, 0.0), (S > K).astype(float)
-    sqrt_tau = np.sqrt(tau)
-    d1 = (np.log(S / K) + (r + 0.5 * sigma**2) * tau) / (sigma * sqrt_tau)
-    d2 = d1 - sigma * sqrt_tau
+
+def _bs_call_price_delta(S: np.ndarray, K: float, tau: float, r: float, sigma: float):
+    if tau <= 0.0 or sigma <= 0.0:
+        disc_k = K * np.exp(-r * max(tau, 0.0))
+        return np.maximum(S - disc_k, 0.0), (S > disc_k).astype(np.float64)
+    vol_sqrt_t = sigma * np.sqrt(tau)
+    d1 = (np.log(S / K) + (r + 0.5 * sigma**2) * tau) / vol_sqrt_t
+    d2 = d1 - vol_sqrt_t
     price = S * norm.cdf(d1) - K * np.exp(-r * tau) * norm.cdf(d2)
-    delta = norm.cdf(d1)
-    return price, delta
+    return price, norm.cdf(d1)
 
 
-def run_delta_hedge_mc(
-    S0: float,
-    K: float,
-    T: float,
-    r: float,
-    sigma_real: float,
-    sigma_hedge: float,
-    n_steps: int,
+def leland_modified_vol(sigma: float, dt: float, cost_rate: float) -> float:
+    """Exercise 1.4: Leland (1985) short-call modified volatility for one-way cost_rate."""
+    if cost_rate <= 0.0:
+        return float(sigma)
+    le = np.sqrt(8.0 / np.pi) * cost_rate / (sigma * np.sqrt(dt))
+    return float(sigma * np.sqrt(1.0 + le))
+
+
+def run_discrete_delta_hedge(
+    S0: float = 100.0,
+    K: float = 100.0,
+    T: float = 0.5,
+    r: float = 0.03,
+    sigma: float = 0.20,
+    n_steps: int = 50,
     n_paths: int = 2000,
-    cost_bps: float = 0.0,
+    cost_rate: float = 0.0,
+    use_leland: bool = False,
     seed: int = 42,
-) -> dict[str, np.ndarray]:
-    """Simulate a short call dynamically delta-hedged over n_steps with proportional cost k."""
-    rng = np.random.default_rng(seed)
+) -> dict[str, object]:
+    """Exercise 1.5: Simulate self-financing discrete delta-hedging of a short call."""
     dt = T / n_steps
-    k = cost_bps * 1e-4
+    hedging_vol = (
+        leland_modified_vol(sigma, dt, cost_rate)
+        if (use_leland and cost_rate > 0.0)
+        else float(sigma)
+    )
+    _, paths = simulate_gbm(
+        s0=S0, mu=r, sigma=sigma, T=T, n_steps=n_steps, n_paths=n_paths, seed=seed
+    )
 
-    S = np.full(n_paths, S0, dtype=float)
-    call0, delta = bs_call_price_delta(S, K, T, r, sigma_hedge)
-    total_cost = k * np.abs(delta) * S
-    cash = call0 - delta * S - total_cost
+    p0, d0 = _bs_call_price_delta(np.array(S0, dtype=np.float64), K, T, r, hedging_vol)
+    initial_premium = float(p0)
+    delta = np.full(n_paths, float(d0), dtype=np.float64)
 
+    init_cost = cost_rate * np.abs(delta) * S0
+    cash = initial_premium - delta * S0 - init_cost
+    total_tx_cost = np.array(init_cost, dtype=np.float64, copy=True)
+
+    growth = np.exp(r * dt)
     for step in range(1, n_steps):
-        z = rng.standard_normal(n_paths)
-        S = S * np.exp((r - 0.5 * sigma_real**2) * dt + sigma_real * np.sqrt(dt) * z)
-        cash *= np.exp(r * dt)
+        cash *= growth
+        s_t = paths[:, step]
         tau = T - step * dt
-        _, new_delta = bs_call_price_delta(S, K, tau, r, sigma_hedge)
-        trade = new_delta - delta
-        step_cost = k * np.abs(trade) * S
-        cash -= trade * S + step_cost
-        total_cost += step_cost
+        _, new_delta = _bs_call_price_delta(s_t, K, tau, r, hedging_vol)
+        d_delta = new_delta - delta
+        tx_cost = cost_rate * np.abs(d_delta) * s_t
+        cash -= d_delta * s_t + tx_cost
+        total_tx_cost += tx_cost
         delta = new_delta
 
-    z = rng.standard_normal(n_paths)
-    S = S * np.exp((r - 0.5 * sigma_real**2) * dt + sigma_real * np.sqrt(dt) * z)
-    cash *= np.exp(r * dt)
-    payoff = np.maximum(S - K, 0.0)
-    final_cost = k * np.abs(delta) * S
-    total_cost += final_cost
-    pnl = cash + delta * S - final_cost - payoff
-    return {"pnl": pnl, "total_cost": total_cost, "terminal_spot": S}
+    cash *= growth
+    s_T = paths[:, -1]
+    payoff = np.maximum(s_T - K, 0.0)
+    close_cost = cost_rate * np.abs(delta) * s_T
+    total_tx_cost += close_cost
+    pnl = cash + delta * s_T - close_cost - payoff
+
+    return {
+        "pnl": pnl,
+        "mean_pnl": float(np.mean(pnl)),
+        "std_pnl": float(np.std(pnl, ddof=1)),
+        "var_pnl": float(np.var(pnl, ddof=1)),
+        "rmse_pnl": float(np.sqrt(np.mean(pnl**2))),
+        "mean_tx_cost": float(np.mean(total_tx_cost)),
+        "initial_premium": initial_premium,
+        "hedging_vol": float(hedging_vol),
+        "dt": float(dt),
+        "n_steps": int(n_steps),
+    }
+
+
+if __name__ == "__main__":
+    res = run_discrete_delta_hedge(n_steps=40, n_paths=500, cost_rate=0.001, use_leland=True, seed=42)
+    print(f"hedging_vol={res['hedging_vol']:.4f}, mean_pnl={res['mean_pnl']:+.4f}, std_pnl={res['std_pnl']:.4f}")
 `,
-    mathHintLatex: String.raw`\text{Cash}_{t+\Delta t} = \text{Cash}_t e^{r\Delta t} - (\Delta_{t+\Delta t} - \Delta_t) S_{t+\Delta t} - k\,|\Delta_{t+\Delta t} - \Delta_t| S_{t+\Delta t}`,
-    verificationCommand: String.raw`python -m unittest quantlab.tests.test_projects.TestProject1HedgingAndVol -v`,
+    mathHintLatex: String.raw`\text{Cash}_{t+\Delta t} = \text{Cash}_t e^{r\Delta t} - (\Delta_{t+\Delta t} - \Delta_t) S_{t+\Delta t} - k\,|\Delta_{t+\Delta t} - \Delta_t| S_{t+\Delta t}, \quad \sigma_{\text{Le}} = \sigma\sqrt{1 + \sqrt{\frac{8}{\pi}}\frac{k}{\sigma\sqrt{\Delta t}}}`,
+    verificationCommand: String.raw`python -c "import numpy as np; from quantlab.projects.p1_delta_hedging_vol import exercises as ex, solutions as sol; a, b = ex.run_discrete_delta_hedge(n_steps=40, n_paths=500, cost_rate=0.001, use_leland=True, seed=42), sol.run_discrete_delta_hedge(n_steps=40, n_paths=500, cost_rate=0.001, use_leland=True, seed=42); assert np.allclose(a['pnl'], b['pnl'], atol=1e-10); print('PASS: mean_pnl =', round(a['mean_pnl'], 4))"`,
   },
 };

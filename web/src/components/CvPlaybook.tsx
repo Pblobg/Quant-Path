@@ -30,6 +30,24 @@ const PHYSICS_TO_QUANT_TRANSLATIONS = [
   },
 ];
 
+const LATEX_ESCAPE_MAP: Record<string, string> = {
+  '\\': '\\textbackslash{}',
+  '{': '\\{',
+  '}': '\\}',
+  '%': '\\%',
+  '&': '\\&',
+  _: '\\_',
+  '#': '\\#',
+  $: '\\$',
+  '^': '\\textasciicircum{}',
+  '~': '\\textasciitilde{}',
+};
+
+/** Single-pass LaTeX text-mode escaper (avoids double-escaping braces inside replacement commands). */
+export function escapeLatex(s: string): string {
+  return s.replace(/[\\{}%&_#$^~]/g, (ch) => LATEX_ESCAPE_MAP[ch] ?? ch);
+}
+
 export function CvPlaybook({ projects }: CvPlaybookProps) {
   const [format, setFormat] = useState<'latex' | 'markdown'>('latex');
   const [copiedId, setCopiedId] = useState<string | null>(null);
@@ -38,18 +56,17 @@ export function CvPlaybook({ projects }: CvPlaybookProps) {
   const featured = cvProjects.length > 0 ? cvProjects : projects;
 
   const copyText = (text: string, id: string) => {
-    navigator.clipboard?.writeText(text).catch(() => {});
-    setCopiedId(id);
-    window.setTimeout(() => setCopiedId((c) => (c === id ? null : c)), 1800);
+    if (!navigator.clipboard?.writeText) return;
+    navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        setCopiedId(id);
+        window.setTimeout(() => setCopiedId((c) => (c === id ? null : c)), 1800);
+      })
+      .catch(() => {
+        // Clipboard unavailable or denied — do not show false confirmation
+      });
   };
-
-  const escapeLatex = (s: string) =>
-    s
-      .replace(/\\/g, '\\textbackslash{}')
-      .replace(/%/g, '\\%')
-      .replace(/&/g, '\\&')
-      .replace(/_/g, '\\_')
-      .replace(/#/g, '\\#');
 
   const formatBlock = (p: ProjectSpec) => {
     if (format === 'latex') {
@@ -189,7 +206,7 @@ export function CvPlaybook({ projects }: CvPlaybookProps) {
                   {p.badge}
                 </span>
                 <div style={{ fontWeight: 600, fontSize: 14.5, color: 'var(--text-primary)' }}>
-                  {qa.question}
+                  <MathMarkdown content={qa.question} inline />
                 </div>
                 <div style={{ fontSize: 13.5, color: 'var(--text-secondary)' }}>
                   <MathMarkdown content={qa.answer} />

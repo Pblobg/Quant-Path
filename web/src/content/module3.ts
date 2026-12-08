@@ -10,13 +10,13 @@ export const module3: CourseModule = {
   estimatedHours: 6,
   measureTag: 'P-Measure (Alpha)',
   simulatorId: 'ou-kalman',
-  simulatorBrief: String.raw`Generate cointegrated or regime-drifting equity pairs and compare a static OLS hedge ratio against an Online Linear Kalman Filter tracking $\theta_t = [\alpha_t, \beta_t]^\top$. Adjust mean-reversion speed $\kappa$, hedge-ratio drift noise $Q$, observation noise $R$, and entry/exit innovation $z$-score thresholds to inspect live spread stationarity, tracked $\hat{\beta}_t$, and net-of-cost equity curves.`,
+  simulatorBrief: String.raw`Simulate drifting log-price equity pairs with an exact discrete-time OU spread ($s_t = e^{-\kappa} s_{t-1} + \eta_t$) and compare static OLS (frozen after $t = 120$) against a strictly causal 2D Linear Kalman Filter (Joseph-form covariance) tracking $\theta_t = [\alpha_t, \beta_t]^\top$. Adjust OU mean-reversion speed $\kappa$, true drift vol $\sigma_\beta$, Kalman process noise $Q$, entry threshold $\pm z$, transaction cost (bps), and an optional $t = 250$ regime-jump ($+0.08$) switch to inspect tracked $\hat{\beta}_t$, innovation $z$-scores, and compounded OOS net equity curves including daily $\hat{\beta}_t$ rebalancing costs (observation noise $R$ and exit threshold $z_{\text{exit}} = 0.25$ are held fixed).`,
   physicsBridge: {
     physicsConcept: 'Overdamped Harmonic Oscillator in a Thermal Bath & Optimal State Estimation',
     physicsEquationLatex: String.raw`\gamma \dot{x} = -k(x - x_0) + \sqrt{2\gamma k_B T}\,\eta(t) \implies dx_t = \kappa(\mu - x_t)\,dt + \sigma\,dW_t`,
     quantConcept: 'Mean-Reverting Cointegrated Spread & Online Kalman Hedge-Ratio Tracker',
     quantEquationLatex: String.raw`y_t = H_t \theta_t + v_t, \qquad \theta_t = \theta_{t-1} + w_t, \qquad H_t = [1,\; x_t], \quad \theta_t = [\alpha_t,\; \beta_t]^\top`,
-    whereAnalogyBreaks: String.raw`A physical spring has a fixed spring constant $k$ and equilibrium $x_0$ guaranteed by conservation of energy. In equity pairs trading, the "restoring force" comes from shared economic fundamentals and arbitrage capital—which can permanently snap during M&A deals, earnings restatements, or structural regime shifts (cointegration breakdown). A spread that stops reverting has infinite drawdown risk without stop-losses and state-space adaptation.`,
+    whereAnalogyBreaks: String.raw`A physical harmonic oscillator in a thermal bath is dissipative (exchanging energy with the bath), yet its spring constant $k$ and equilibrium $x_0$ are held fixed by an external potential and detailed balance. In equity pairs trading, the "restoring force" comes from shared economic fundamentals and arbitrage capital—which can permanently snap during M&A deals, earnings restatements, or structural regime shifts (cointegration breakdown). A spread that stops reverting has unbounded drawdown risk without stop-losses and state-space adaptation.`,
   },
   sections: [
     {
@@ -58,8 +58,8 @@ Why does $\tau_{1/2}$ govern alpha viability? If $\tau_{1/2} = 0.2$ days, execut
         },
       ],
       pitfallCallout: {
-        title: 'Kendall / Hurwicz Finite-Sample Bias Makes Random Walks Look Mean-Reverting',
-        body: String.raw`In finite samples of length $T$, the OLS estimator $\hat{\phi}$ of an AR(1) process has a notorious **downward bias**: $\mathbb{E}[\hat{\phi}] \approx \phi - \frac{1 + 3\phi}{T}$. Even for a pure driftless random walk ($\phi = 1$), OLS estimates $\hat{\phi} \approx 1 - 4/T$ (for $T = 100$ days, $\hat{\phi} \approx 0.96 \implies$ fake half-life of 17 days!). You must NEVER trust $\hat{\kappa} > 0$ from OLS without a formal unit-root hypothesis test (ADF) or out-of-sample validation.`,
+        title: 'Kendall / Dickey-Fuller Finite-Sample Bias Makes Random Walks Look Mean-Reverting',
+        body: String.raw`In finite samples of length $T$, the OLS estimator $\hat{\phi}$ of a **stationary** AR(1) process ($|\phi| < 1$, with intercept) has a notorious **downward bias** (Kendall / Marriott-Pope): $\mathbb{E}[\hat{\phi}] \approx \phi - \frac{1 + 3\phi}{T}$. At the unit-root boundary $\phi = 1$, that stationary expansion breaks down and the bias is **even stronger**: for a pure driftless random walk with estimated intercept, the Dickey-Fuller OLS bias is $\mathbb{E}[\hat{\phi}] \approx 1 - 5.3/T$ (asymptotically $-5.38/T$, not the naive extrapolated $1 - 4/T$). For $T = 100$ days, $\mathbb{E}[\hat{\phi}] \approx 0.947 \implies$ a fake half-life of **$\sim 13$ days**! Never trust $\hat{\kappa} > 0$ from OLS without a formal unit-root hypothesis test (ADF) or out-of-sample validation.`,
       },
       pythonSnippet: {
         title: 'Exact Ornstein-Uhlenbeck MLE Parameter & Half-Life Estimation',
@@ -68,6 +68,8 @@ Why does $\tau_{1/2}$ govern alpha viability? If $\tau_{1/2} = 0.2$ days, execut
 def fit_ou_mle(x: np.ndarray, dt: float = 1.0) -> dict[str, float]:
     """Exact conditional MLE of dX = kappa*(mu - X)dt + sigma*dW via AR(1) mapping."""
     x = np.asarray(x, dtype=float)
+    if x.size < 3 or np.std(x[:-1]) <= 1e-12:
+        raise ValueError("Input series must be non-constant with at least 3 observations.")
     x_prev, x_next = x[:-1], x[1:]
     A = np.column_stack([np.ones_like(x_prev), x_prev])
     c, phi = np.linalg.lstsq(A, x_next, rcond=None)[0]
@@ -108,25 +110,25 @@ print("OU MLE fit:", {k: round(v, 4) for k, v in fit_ou_mle(x).items()})`,
   Physically, think of a drunk person walking randomly ($x_t$) holding a dog on a finite elastic leash ($y_t$): both wander unboundedly across the city ($I(1)$), yet their separation $s_t$ remains tethered ($I(0)$).
 
 **Testing for Stationarity — Augmented Dickey-Fuller (ADF) Test:**
-Rewrite the AR(p) dynamics of the spread in difference form:
+Rewrite an **$\text{AR}(p+1)$** model of the spread in difference form (so there are $p$ lagged differences; an $\text{AR}(p)$ process has $p - 1$ lagged differences):
 
 $$\Delta s_t = c + \gamma s_{t-1} + \sum_{j=1}^{p} \delta_j \Delta s_{t-j} + \varepsilon_t$$
 
-Under the null hypothesis $H_0: \gamma = 0$ (unit root / non-stationary random walk), the usual OLS $t$-statistic $t_\gamma = \hat{\gamma}/\text{SE}(\hat{\gamma})$ does **NOT** follow a Student-$t$ or Gaussian distribution! Instead, it converges to the left-skewed **Dickey-Fuller functional of Brownian motion**:
+Under the driftless unit-root null hypothesis $H_0: \gamma = 0$ (with true drift $c = 0$), the usual OLS $t$-statistic $t_\gamma = \hat{\gamma}/\text{SE}(\hat{\gamma})$ does **NOT** follow a Student-$t$ or Gaussian distribution! Instead, it converges to the left-skewed **Dickey-Fuller functional of demeaned Brownian motion** $\tilde{W}_u = W_u - \int_0^1 W_r\,dr$:
 
 $$t_\gamma \xrightarrow{d} \frac{\int_0^1 \tilde{W}_u\,dW_u}{\sqrt{\int_0^1 \tilde{W}_u^2\,du}}$$
 
-Therefore, critical values are much stricter than $-1.96$: at the 5% significance level, the Dickey-Fuller critical value (with constant) is $-2.86$, and for **Engle-Granger two-step residuals** (where $\beta$ was itself estimated by OLS to minimize spread variance!), the **MacKinnon critical value** is even stricter: approximately **$-3.34$**! For portfolios of $N > 2$ assets, the **Johansen trace/eigenvalue test** generalizes cointegration to find all $r < N$ stationary eigen-spreads simultaneously without arbitrarily picking a dependent variable $y_t$.`,
+Therefore, critical values are much stricter than $-1.96$: at the 5% significance level, the single-series Dickey-Fuller critical value (with constant, as implemented in *quantlab.core.cointegration_kalman.adf_test*) is $-2.86$, and for **Engle-Granger two-step residuals** (where $\beta$ was itself estimated by OLS to minimize spread variance!), the **MacKinnon critical value** is even stricter: approximately **$-3.34$**! For portfolios of $N > 2$ assets, the **Johansen trace/eigenvalue test** generalizes cointegration to find all $r < N$ stationary eigen-spreads simultaneously without arbitrarily picking a dependent variable $y_t$.`,
       keyFormulas: [
         {
           label: 'Augmented Dickey-Fuller Regression',
-          latex: String.raw`\Delta s_t = c + \gamma s_{t-1} + \sum_{j=1}^{p}\delta_j \Delta s_{t-j} + \varepsilon_t, \qquad H_0: \gamma = 0 \text{ (unit root)}`,
-          intuition: 'Rejecting the unit root requires a strongly negative t-statistic (below -3.34 for Engle-Granger residuals), proving a statistically genuine restoring force.',
+          latex: String.raw`\Delta s_t = c + \gamma s_{t-1} + \sum_{j=1}^{p}\delta_j \Delta s_{t-j} + \varepsilon_t, \qquad H_0: \gamma = 0 \text{ (AR}(p+1)\text{ unit root)}`,
+          intuition: 'Rejecting the unit root requires a strongly negative t-statistic (below -2.86 for a known spread or -3.34 for Engle-Granger estimated residuals at 5%), proving a statistically genuine restoring force.',
         },
         {
           label: 'Total Least Squares (TLS / Orthogonal) Hedge Ratio',
           latex: String.raw`\hat{\beta}_{\text{OLS}} = \frac{\operatorname{Cov}(x, y)}{\operatorname{Var}(x)}, \qquad \text{Symmetry fix: SVD on } [x - \bar{x},\; y - \bar{y}]`,
-          intuition: 'Standard OLS of y on x gives a different hedge ratio than 1/beta from x on y because of errors-in-variables; TLS / Johansen treats both legs symmetrically.',
+          intuition: String.raw`For truly cointegrated $I(1)$ variables, OLS is super-consistent ($\mathcal{O}_p(T^{-1})$), so order asymmetry vanishes asymptotically; in finite samples, however, regressing $y$ on $x$ differs from $1/\hat{\beta}_{x|y}$, and TLS / Johansen treats both legs symmetrically.`,
         },
       ],
       pitfallCallout: {
@@ -186,13 +188,13 @@ At each time step $t$, before updating with $y_t$, the filter executes **Predict
    $$\hat{\theta}_{t|t-1} = \hat{\theta}_{t-1|t-1}, \qquad P_{t|t-1} = P_{t-1|t-1} + Q$$
 2. **One-Step-Ahead Innovation (Your Trading Spread!):**
    $$e_t = y_t - H_t \hat{\theta}_{t|t-1}, \qquad S_t = H_t P_{t|t-1} H_t^\top + R$$
-   Look at $e_t$ and $S_t$! The innovation $e_t$ is the exact **strictly out-of-sample** prediction error using only information up to $t-1$, and $S_t$ is its exact theoretical variance! Therefore, the **normalized innovation $z$-score**:
+   Look at $e_t$ and $S_t$! Evaluated at close $t$ from $(x_t, y_t)$, the innovation $e_t$ uses only the strictly **prior** parameter estimate $\hat{\theta}_{t|t-1}$ formed from data through $t - 1$, and $S_t$ is its conditional variance under the observation model! Therefore, the **normalized innovation $z$-score**:
    $$z_t = \frac{e_t}{\sqrt{S_t}}$$
-   gives a zero-lookahead, volatility-adaptive trading signal directly out of the Kalman filter without any rolling window!
+   gives a causally executable (at close $t$, earning $R_{t+1}$), volatility-adaptive trading signal without any rolling window. (Note that modeling $v_t$ as i.i.d. white noise is a convenient simplification: real cointegrated spreads are positively autocorrelated OU/AR(1) residuals, which gives $e_t$ multi-bar persistence.)
 3. **Kalman Gain & Posterior Update:**
    $$K_t = P_{t|t-1} H_t^\top S_t^{-1}, \qquad \hat{\theta}_{t|t} = \hat{\theta}_{t|t-1} + K_t e_t, \qquad P_{t|t} = (I - K_t H_t) P_{t|t-1}$$
 
-The ratio $\delta = Q / R$ acts as a physically transparent **signal-to-noise adaptability knob**: small $Q/R$ assumes a near-constant hedge ratio (long effective memory); larger $Q/R$ adapts rapidly to drifting fundamentals. Even better, you can calibrate $(Q, R)$ cleanly by maximizing the exact **Kalman log-likelihood** $\mathcal{L}(Q,R) = -\frac{1}{2}\sum_t \left(\ln(2\pi S_t) + \frac{e_t^2}{S_t}\right)$ on the training split.`,
+Here $Q$ is a **$2 \times 2$ process-noise covariance matrix** while $R$ is a **scalar** observation variance. For an isotropic parameterization $Q = q I_2$ (as in *quantlab*, where $q = \frac{\delta}{1-\delta}$), the scalar signal-to-noise ratio $q / R$ acts as an adaptability knob: small $q / R$ assumes a near-constant hedge ratio (long effective memory); larger $q / R$ adapts rapidly to drifting fundamentals. (When $x_t$ is unscaled, prefer diagonal $Q = \operatorname{diag}(q_\alpha, q_\beta)$ since $H_t Q H_t^\top = q_\alpha + x_t^2 q_\beta$.) Even better, calibrate $(Q, R)$ by maximizing the exact **Kalman prediction-error log-likelihood** $\mathcal{L}(Q,R) = -\frac{1}{2}\sum_t \left(\ln(2\pi S_t) + \frac{e_t^2}{S_t}\right)$ on the training split.`,
       keyFormulas: [
         {
           label: 'Kalman Innovation & Zero-Lookahead Trading z-Score',
@@ -206,8 +208,8 @@ The ratio $\delta = Q / R$ acts as a physically transparent **signal-to-noise ad
         },
       ],
       pitfallCallout: {
-        title: 'Do Not Over-Tune Q/R So High That the Filter Absorbs the Trading Spread!',
-        body: String.raw`If you make the state transition noise $Q$ too large, the Kalman filter interprets every temporary mean-reverting mispricing as a permanent shift in $\alpha_t$ or $\beta_t$, chasing the noise! Your innovations $e_t$ collapse to white noise and your alpha evaporates. Typically $Q \sim 10^{-5} \text{ to } 10^{-4}$ relative to $R \sim 10^{-3} \text{ to } 10^{-2}$ (for log-prices), and $Q$ should always be fit by out-of-sample likelihood or walk-forward CV.`,
+        title: 'Do Not Over-Tune Q Relative to R So High That the Filter Absorbs the Spread!',
+        body: String.raw`If you make the state transition noise $Q$ too large relative to $R$, the Kalman filter interprets every temporary mean-reverting mispricing as a permanent shift in $\alpha_t$ or $\beta_t$, chasing the spread! Posterior residuals $y_t - H_t\hat{\theta}_{t|t}$ collapse toward zero, prior innovations $e_t$ degenerate into noisy first-differences (with negative lag-1 autocorrelation), and $z_t = e_t/\sqrt{S_t} \to 0$ as $S_t \to \infty$, destroying mean-reversion alpha. For log-prices, typically $q \sim 10^{-6}\text{ to }10^{-4}$ relative to $R \sim 10^{-4}\text{ to }10^{-2}$, calibrated via out-of-sample likelihood or walk-forward CV.`,
       },
       pythonSnippet: {
         title: 'Online Linear Kalman Filter for Dynamic Pairs Hedge Ratio',
@@ -255,35 +257,35 @@ print("Final true beta:", round(beta_true[-1], 3), "Kalman beta:", round(theta_h
     },
     {
       id: 'm3-s4-stat-arb-execution',
-      title: '3.4 Pairs Trading Execution, Dollar-Neutrality, Costs & Regime Stop-Losses',
+      title: '3.4 Pairs Trading Execution, Beta-Neutrality, Costs & Regime Stop-Losses',
       markdownAndMath: String.raw`Turning a stationary spread or Kalman innovation $z_t$ into a real P-measure strategy requires translating log-price spreads into **executable, self-financing portfolio weights** and accounting for friction.
 
-**1. Constructing a Dollar-Neutral Trade:**
-If the cointegrating relation is in **log-prices** $\ln P_{Y,t} \approx \alpha_t + \beta_t \ln P_{X,t}$, then a small spread move satisfies $\Delta s_t = \frac{\Delta P_Y}{P_Y} - \beta_t \frac{\Delta P_X}{P_X} = R_{Y,t} - \beta_t R_{X,t}$. Thus, holding dollar weights proportional to $(+1, -\beta_t)$—normalized to unit gross exposure:
+**1. Constructing a Beta/Spread-Neutral (Unit Gross Exposure) Trade:**
+If the cointegrating relation is in **log-prices** $\ln P_{Y,t} \approx \alpha_t + \beta_t \ln P_{X,t}$, then for constant local $\beta_t$ a small spread move satisfies $\Delta s_t \approx \frac{\Delta P_Y}{P_{Y,t-1}} - \beta_t \frac{\Delta P_X}{P_{X,t-1}} = R_{Y,t} - \beta_t R_{X,t}$. Thus, holding dollar weights proportional to $(+1, -\beta_t)$—normalized to **unit gross exposure** ($|w_{Y,t}| + |w_{X,t}| = |u_t|$):
 
 $$w_{Y,t} = \frac{u_t}{1 + |\beta_t|}, \qquad w_{X,t} = \frac{-u_t \beta_t}{1 + |\beta_t|}$$
 
-where $u_t \in \{-1, 0, +1\}$ is the directional signal—captures the exact spread return without lookahead! (If the relation was fit on *raw prices* $P_Y \approx \alpha + \beta P_X$, you hold $1$ share of $Y$ against $-\beta$ shares of $X$, which is *not* dollar-neutral unless normalized by notional $|P_Y| + |\beta P_X|$.)
+where $u_t \in \{-1, 0, +1\}$ is the directional signal—tracks the cointegrated spread return without lookahead! **Crucial distinction:** these weights are **beta/spread-neutral**, *not* strictly **dollar-neutral** whenever $\beta_t \neq 1$, because net dollar exposure is $w_{Y,t} + w_{X,t} = \frac{u_t(1 - \beta_t)}{1 + |\beta_t|} \neq 0$ (strict dollar-neutrality holds only at $\beta_t = 1$, where $w_Y + w_X = 0$). Likewise, if the relation is fit on *raw prices* $P_Y \approx \alpha + \beta P_X$, holding shares proportional to $(1, -\beta)$ divided by gross notional $|P_Y| + |\beta P_X|$ normalizes **gross leverage** to $1$, *not* net dollar exposure (which equals $\frac{P_Y - \beta P_X}{|P_Y| + |\beta P_X|} \neq 0$ whenever $\alpha \neq 0$ or the spread is nonzero).
 
-**2. Hysteresis (Entry/Exit Bands) & Transaction Costs:**
-Entering at $|z_t| > z_{\text{in}}$ (e.g., $z_{\text{in}} = 2.0$) and exiting at $|z_t| < z_{\text{out}}$ (e.g., $z_{\text{out}} = 0.5$) creates a **Schmitt trigger (hysteresis loop)** that prevents churning around a single threshold. The net strategy return per period is:
+**2. Hysteresis (Entry/Exit Bands), Turnover Costs & Short-Borrow Carry:**
+Entering at $|z_t| > z_{\text{in}}$ (e.g., $z_{\text{in}} = 2.0$) and exiting at $|z_t| \le z_{\text{out}}$ (e.g., $z_{\text{out}} = 0.5$) creates a **Schmitt trigger (hysteresis loop)** that prevents churning around a single threshold. Separate **one-time turnover costs** $c$ (half-spread + slippage + commission) from **daily short-borrow carry fees** $r_{\text{borrow}}\Delta t$ accrued on the short leg each bar held:
 
-$$R_{\text{net},t} = w_{Y,t-1} R_{Y,t} + w_{X,t-1} R_{X,t} - c \left(|w_{Y,t} - w_{Y,t-1}| + |w_{X,t} - w_{X,t-1}|\right)$$
+$$R_{\text{net},t} = w_{Y,t-1} R_{Y,t} + w_{X,t-1} R_{X,t} - c \left(|w_{Y,t} - w_{Y,t-1}| + |w_{X,t} - w_{X,t-1}|\right) - r_{\text{borrow}}\Delta t \left(\max(-w_{Y,t-1}, 0) + \max(-w_{X,t-1}, 0)\right)$$
 
-where $c$ includes half-spread + slippage + short-borrow fee. Notice the strict timing subscript $w_{t-1}$ multiplying $R_t$!
+Notice the strict timing subscript $w_{t-1}$ multiplying $R_t$ (and note that in exact accounting, $w_{t-1}$ drifts slightly intraday with leg returns before rebalancing at $t$).
 
 **3. Stop-Loss & Regime-Break Defense:**
-Because real equity spreads suffer structural breaks, institutional stat-arb books enforce three risk controls: (i) a **hard divergence stop** (e.g., flatten if $|z_t| > z_{\text{stop}} = 4.5$), (ii) a **time-stop** (exit if the spread has not reverted within $3\tau_{1/2}$), and (iii) **diversification across 50–500 orthogonal spreads** so that one M&A blowup cannot sink the fund.`,
+Because real equity spreads suffer structural breaks, institutional stat-arb books enforce three risk controls: (i) a **hard divergence stop with cooldown** (flatten if $|z_t| \ge z_{\text{stop}} = 4.5$, and block immediate re-entry until $|z_t| \le z_{\text{out}}$ or the spread crosses zero), (ii) a **time-stop** (exit if the spread has not reverted within $3\tau_{1/2}$), and (iii) **diversification across 50–500 orthogonal spreads** so that one M&A blowup cannot sink the fund.`,
       keyFormulas: [
         {
-          label: 'Log-Price Spread Normalized Portfolio Weights & Net Return',
-          latex: String.raw`w_{Y,t} = \frac{u_t}{1 + |\hat{\beta}_t|}, \quad w_{X,t} = \frac{-u_t \hat{\beta}_t}{1 + |\hat{\beta}_t|}, \quad R_{\text{net},t} = \mathbf{w}_{t-1}^\top \mathbf{R}_t - c\|\mathbf{w}_t - \mathbf{w}_{t-1}\|_1`,
-          intuition: 'Strict w_{t-1} timing eliminates execution lookahead; unit L1 gross normalization keeps leverage bounded even if beta fluctuates.',
+          label: 'Beta-Neutral Unit-Gross Weights & Net Return',
+          latex: String.raw`w_{Y,t} = \frac{u_t}{1 + |\hat{\beta}_t|}, \quad w_{X,t} = \frac{-u_t \hat{\beta}_t}{1 + |\hat{\beta}_t|}, \quad R_{\text{net},t} = \mathbf{w}_{t-1}^\top \mathbf{R}_t - c\|\mathbf{w}_t - \mathbf{w}_{t-1}\|_1 - c_{\text{borrow},t}`,
+          intuition: String.raw`Strict $\mathbf{w}_{t-1}$ timing eliminates lookahead; unit $L_1$ gross normalization bounds leverage (net exposure is $u_t(1-\hat{\beta}_t)/(1+|\hat{\beta}_t|)$, zero only when $\hat{\beta}_t=1$). Short-borrow fee $c_{\text{borrow},t}$ accrues daily on short notional.`,
         },
         {
           label: 'Breakeven Round-Trip Spread Condition',
-          latex: String.raw`\Delta z_{\text{captured}} \cdot \sigma_{\text{spread}} > 2c_{\text{round-trip}}`,
-          intuition: 'If a mean-reverting pair has equilibrium volatility smaller than twice your round-trip execution cost, even perfect mean reversion loses money.',
+          latex: String.raw`\Delta z_{\text{captured}} \cdot \sigma_{\text{spread}} > (1 + |\beta|)\,c_{\text{round-trip}} = 2(1 + |\beta|)\,c_{\text{one-way}}`,
+          intuition: String.raw`Profit per $\$1$ gross capital is $\frac{\Delta z_{\text{captured}}\,\sigma_{\text{spread}}}{1 + |\beta|}$ against round-trip cost $c_{\text{round-trip}} = 2c_{\text{one-way}}$ (reducing to $2c_{\text{round-trip}}$ when $\beta = 1$). Expected captured move $\Delta z_{\text{captured}}\,\sigma_{\text{spread}}$ must beat both legs' friction plus holding borrow cost.`,
         },
       ],
       pitfallCallout: {
@@ -291,27 +293,34 @@ Because real equity spreads suffer structural breaks, institutional stat-arb boo
         body: String.raw`If your signal $z_t$ is computed from closing prices $P_{Y,t}, P_{X,t}$, you **cannot** earn $R_t = P_t/P_{t-1} - 1$ on that bar—you enter at close $t$ (or next open) and earn $R_{t+1}$! In pairs trading, same-bar lookahead is especially lethal because an extreme close $P_{Y,t}$ simultaneously creates a huge negative $z_t$ and a huge positive mean-reversion move if accidentally aligned with the wrong bar, fabricating Sharpe 5+ illusions.`,
       },
       pythonSnippet: {
-        title: 'Hysteresis Pairs Backtest with Strict Causal Timing & Cost Accounting',
+        title: 'Hysteresis Pairs Backtest with Stop-Loss Cooldown & Causal Cost Accounting',
         code: `import numpy as np
 
 def backtest_zscore_pair(r_y: np.ndarray, r_x: np.ndarray, z: np.ndarray,
                          beta: np.ndarray, z_in: float = 2.0, z_out: float = 0.5,
-                         z_stop: float = 4.5, cost_bps: float = 5.0) -> np.ndarray:
-    """Strictly causal pairs backtest: signal decided at close t earns return t+1."""
+                         z_stop: float = 4.5, cost_bps: float = 5.0,
+                         borrow_ann_bps: float = 30.0) -> np.ndarray:
+    """Strictly causal beta-neutral pairs backtest with stop-loss cooldown and borrow carry."""
     n = len(z)
     pos = np.zeros(n)  # +1 = long spread (long Y, short beta*X), -1 = short spread
     curr = 0.0
+    stopped_side = 0.0  # blocks immediate re-entry after a stop-loss until reset
     for t in range(n):
+        zt = z[t]
+        if stopped_side != 0.0:
+            if abs(zt) <= z_out or (stopped_side == 1.0 and zt >= 0.0) or (stopped_side == -1.0 and zt <= 0.0):
+                stopped_side = 0.0
         if curr == 0.0:
-            if z[t] < -z_in and z[t] > -z_stop:
-                curr = 1.0
-            elif z[t] > z_in and z[t] < z_stop:
-                curr = -1.0
-        elif curr == 1.0:
-            if z[t] > -z_out or z[t] < -z_stop:
+            if stopped_side == 0.0 and abs(zt) < z_stop:
+                if zt < -z_in:
+                    curr = 1.0
+                elif zt > z_in:
+                    curr = -1.0
+        else:
+            if abs(zt) <= z_out or (curr == 1.0 and zt >= 0.0) or (curr == -1.0 and zt <= 0.0):
                 curr = 0.0
-        elif curr == -1.0:
-            if z[t] < z_out or z[t] > z_stop:
+            elif abs(zt) >= z_stop:
+                stopped_side = curr
                 curr = 0.0
         pos[t] = curr
 
@@ -319,16 +328,21 @@ def backtest_zscore_pair(r_y: np.ndarray, r_x: np.ndarray, z: np.ndarray,
     w_y = pos / denom
     w_x = -pos * beta / denom
 
-    # Causal shift: weights set at t-1 earn returns at t
+    # Causal shift: weights set at t-1 earn returns and accrue short-borrow carry over t-1 -> t
     w_y_prev = np.concatenate([[0.0], w_y[:-1]])
     w_x_prev = np.concatenate([[0.0], w_x[:-1]])
     turnover = np.abs(w_y - w_y_prev) + np.abs(w_x - w_x_prev)
+    short_notional = np.maximum(-w_y_prev, 0.0) + np.maximum(-w_x_prev, 0.0)
+    borrow_daily = (borrow_ann_bps * 1e-4) / 252.0
     gross = w_y_prev * r_y + w_x_prev * r_x
-    return gross - (cost_bps * 1e-4) * turnover
+    return gross - (cost_bps * 1e-4) * turnover - borrow_daily * short_notional
 
-print("Causal backtest helper defined cleanly.")`,
+# Smoke-test stop-loss cooldown: no immediate re-entry at z=-4.0 after stop at z=-5.0
+z_demo = np.array([-2.5, -5.0, -4.0, -0.3, -2.5])
+out = backtest_zscore_pair(np.zeros(5), np.zeros(5), z_demo, np.ones(5))
+print("Net returns on zero-price cooldown demo (bps):", np.round(out * 1e4, 2))`,
         explanation:
-          'Implements a hysteresis state machine with divergence stop-loss, unit L1 gross normalization, explicit 1-bar causal lag, and turnover transaction costs.',
+          'Implements a hysteresis state machine with zero-crossing exit, stop-loss cooldown (preventing whipsaw re-entry until |z| <= z_out or zero crossing), unit L1 gross normalization, separate turnover vs. daily short-borrow carry costs, and explicit 1-bar causal lag.',
       },
     },
   ],
@@ -388,85 +402,155 @@ print("Causal backtest helper defined cleanly.")`,
   ],
   codeLab: {
     id: 'm3-lab-kalman-stat-arb',
-    title: 'Build an Online Kalman Filter Spread Tracker & Exact OU Half-Life Calibrator',
-    repoPath: 'quantlab/core/cointegration_kalman.py',
+    title: 'Implement Exact OU MLE & 2D Kalman Hedge Filter (Exercises 2.1 & 2.3)',
+    repoPath: 'quantlab/projects/p2_ou_kalman_stat_arb/exercises.py',
     objective:
-      'Implement both the exact AR(1)-to-OU half-life estimator and a numerically stable Joseph-form Linear Kalman Filter that returns tracked [alpha_t, beta_t] states and zero-lookahead innovation z-scores.',
+      'Complete `calibrate_ou_mle` (Exercise 2.1, noting `theta` denotes the OU long-run mean in `quantlab`) and `track_kalman_hedge_ratio(x, y, delta=1e-4, obs_var=1.0)` (Exercise 2.3 — note `(x, y)` argument order!) in `quantlab/projects/p2_ou_kalman_stat_arb/exercises.py`. Pre-built library equivalents live in `quantlab/core/cointegration_kalman.py` (`fit_ou_mle` and `kalman_hedge_ratio`, verified by `python -m unittest quantlab.tests.test_projects.TestProject2OUAndKalman -v`). The verification command below directly compares your `exercises.py` implementation against `solutions.py` (use `py -3` on Windows).',
     starterCode: `import numpy as np
 
 
-def estimate_ou_half_life(spread: np.ndarray) -> float:
-    """Estimate exact OU mean-reversion half-life in bars from discrete AR(1) fit."""
-    # TODO: Regress spread[1:] on [1, spread[:-1]], map phi -> kappa = -ln(phi), return ln(2)/kappa
-    raise NotImplementedError("Implement exact OU half-life estimator")
+def calibrate_ou_mle(series: np.ndarray, dt: float = 1.0 / 252.0) -> dict[str, float]:
+    """Exercise 2.1: Exact discrete-time conditional MLE of dX = kappa*(theta - X)dt + sigma*dW."""
+    # TODO 1: Validate 1D array with >= 5 observations and non-zero variance (reject constant series!)
+    # TODO 2: Fit AR(1) X_{t+1} = c + phi * X_t + eps_t and var_eps = sum(resid**2) / n
+    # TODO 3: If 0 < phi < 1, map phi -> kappa = -ln(phi)/dt, theta = c/(1-phi),
+    #         sigma = sqrt(var_eps * 2*kappa / (1 - phi**2)), half_life = ln(2)/kappa,
+    #         sigma_eq = sigma / sqrt(2*kappa); return exact dict keys matching fit_ou_mle
+    raise NotImplementedError("Exercise 2.1: Implement exact OU MLE calibration.")
 
 
-def run_kalman_hedge_filter(
-    y: np.ndarray, x: np.ndarray, q: float = 1e-4, r: float = 1e-2
+def track_kalman_hedge_ratio(
+    x: np.ndarray,
+    y: np.ndarray,
+    delta: float = 1e-4,
+    obs_var: float = 1.0,
 ) -> dict[str, np.ndarray]:
-    """Run causal Linear Kalman Filter for y_t = alpha_t + beta_t * x_t + v_t."""
-    # TODO: Return dict with keys 'alpha', 'beta', 'innovation', 'innovation_var', 'z_score'
-    raise NotImplementedError("Implement online Linear Kalman Filter")
+    """Exercise 2.3: Online 2D Linear Kalman Filter for y_t = alpha_t + beta_t * x_t + v_t.
+
+    Note argument order (x, y) matching quantlab.core.cointegration_kalman.kalman_hedge_ratio,
+    with Q = (delta / (1 - delta)) * I_2, initial_state = [0, 0], initial_cov = 10 * I_2.
+    """
+    # TODO: Implement predict/innovation/Joseph-update loop and return dict with keys
+    #       'alpha', 'beta', 'y_pred', 'innovation', 'innovation_var', 'z_score', 'state_cov'
+    raise NotImplementedError("Exercise 2.3: Implement 2D Linear Kalman Filter.")
 `,
     solutionCode: `import numpy as np
 
 
-def estimate_ou_half_life(spread: np.ndarray) -> float:
-    """Estimate exact OU mean-reversion half-life in bars from discrete AR(1) fit."""
-    s = np.asarray(spread, dtype=float)
-    s_prev, s_next = s[:-1], s[1:]
-    A = np.column_stack([np.ones_like(s_prev), s_prev])
-    _, phi = np.linalg.lstsq(A, s_next, rcond=None)[0]
-    if not (0.0 < phi < 1.0):
-        return float(np.inf)
-    kappa = -np.log(phi)
-    return float(np.log(2.0) / kappa)
+def calibrate_ou_mle(series: np.ndarray, dt: float = 1.0 / 252.0) -> dict[str, float]:
+    """Exercise 2.1: Exact discrete-time conditional MLE of dX = kappa*(theta - X)dt + sigma*dW."""
+    x = np.asarray(series, dtype=np.float64)
+    if x.ndim != 1 or x.size < 5:
+        raise ValueError("'series' must be a 1D array with at least 5 observations.")
+
+    x_prev, x_next = x[:-1], x[1:]
+    n = x_prev.size
+    sx, sy = float(np.sum(x_prev)), float(np.sum(x_next))
+    sxx, sxy = float(np.dot(x_prev, x_prev)), float(np.dot(x_prev, x_next))
+    denom = n * sxx - sx * sx
+    if denom <= 0.0:
+        raise ValueError("Constant series cannot be calibrated to an OU process.")
+
+    phi = (n * sxy - sx * sy) / denom
+    c = (sy - phi * sx) / n
+    resid = x_next - (c + phi * x_prev)
+    var_eps = float(np.dot(resid, resid) / n)
+
+    if 0.0 < phi < 1.0:
+        kappa = float(-np.log(phi) / dt)
+        theta = float(c / (1.0 - phi))
+        sigma = float(np.sqrt(max(var_eps, 1e-18) * 2.0 * kappa / (1.0 - phi**2)))
+        half_life = float(np.log(2.0) / kappa)
+        sigma_eq = float(sigma / np.sqrt(2.0 * kappa))
+    else:
+        kappa = float("nan")
+        theta = float(np.mean(x))
+        sigma = float(np.sqrt(max(var_eps, 0.0) / dt))
+        half_life = float("inf")
+        sigma_eq = float("inf")
+
+    ll = float(-0.5 * n * (np.log(2.0 * np.pi * max(var_eps, 1e-18)) + 1.0))
+    return {
+        "kappa": kappa,
+        "theta": theta,
+        "sigma": sigma,
+        "half_life": half_life,
+        "phi": float(phi),
+        "intercept": float(c),
+        "sigma_eq": sigma_eq,
+        "log_likelihood": ll,
+    }
 
 
-def run_kalman_hedge_filter(
-    y: np.ndarray, x: np.ndarray, q: float = 1e-4, r: float = 1e-2
+def track_kalman_hedge_ratio(
+    x: np.ndarray,
+    y: np.ndarray,
+    delta: float = 1e-4,
+    obs_var: float = 1.0,
 ) -> dict[str, np.ndarray]:
-    """Run causal Linear Kalman Filter for y_t = alpha_t + beta_t * x_t + v_t."""
-    y = np.asarray(y, dtype=float)
-    x = np.asarray(x, dtype=float)
-    n = len(y)
-    alpha = np.zeros(n)
-    beta = np.zeros(n)
-    innovation = np.zeros(n)
-    innovation_var = np.zeros(n)
-    z_score = np.zeros(n)
+    """Exercise 2.3: Online 2D Linear Kalman Filter matching kalman_hedge_ratio(x, y, ...)."""
+    x_arr = np.asarray(x, dtype=np.float64)
+    y_arr = np.asarray(y, dtype=np.float64)
+    n = x_arr.size
+    if y_arr.size != n:
+        raise ValueError("'x' and 'y' must have equal length.")
 
-    state = np.array([0.0, 1.0])
-    P = np.eye(2)
-    Q = np.eye(2) * q
-    I2 = np.eye(2)
+    q_val = delta / (1.0 - delta)
+    Q_mat = np.array([[q_val, 0.0], [0.0, q_val]], dtype=np.float64)
+    R = float(obs_var)
+    state = np.zeros(2, dtype=np.float64)
+    P = np.eye(2, dtype=np.float64) * 10.0
+    eye2 = np.eye(2, dtype=np.float64)
+
+    alpha = np.empty(n, dtype=np.float64)
+    beta = np.empty(n, dtype=np.float64)
+    y_pred = np.empty(n, dtype=np.float64)
+    innovation = np.empty(n, dtype=np.float64)
+    innovation_var = np.empty(n, dtype=np.float64)
+    z_score = np.empty(n, dtype=np.float64)
+    state_cov = np.empty((n, 2, 2), dtype=np.float64)
 
     for t in range(n):
-        H = np.array([[1.0, x[t]]])
-        P_pred = P + Q
-        e = float(y[t] - (H @ state)[0])
-        S = float((H @ P_pred @ H.T)[0, 0] + r)
-        K = (P_pred @ H.T) / S
+        P_pred = P + Q_mat
+        H = np.array([1.0, x_arr[t]], dtype=np.float64)
+        pred_y = float(H @ state)
+        e_t = float(y_arr[t] - pred_y)
+        F_t = float(H @ P_pred @ H + R)
 
-        state = state + K[:, 0] * e
-        IKH = I2 - K @ H
-        P = IKH @ P_pred @ IKH.T + (K @ K.T) * r
+        K = (P_pred @ H) / F_t
+        state = state + K * e_t
+        I_KH = eye2 - np.outer(K, H)
+        P = I_KH @ P_pred @ I_KH.T + R * np.outer(K, K)
 
         alpha[t] = state[0]
         beta[t] = state[1]
-        innovation[t] = e
-        innovation_var[t] = S
-        z_score[t] = e / np.sqrt(S)
+        y_pred[t] = pred_y
+        innovation[t] = e_t
+        innovation_var[t] = F_t
+        z_score[t] = e_t / np.sqrt(max(F_t, 1e-18))
+        state_cov[t] = P
 
     return {
         "alpha": alpha,
         "beta": beta,
+        "y_pred": y_pred,
         "innovation": innovation,
         "innovation_var": innovation_var,
         "z_score": z_score,
+        "state_cov": state_cov,
     }
+
+
+if __name__ == "__main__":
+    from quantlab.data.synthetic_market import simulate_cointegrated_pair, simulate_ou_process
+
+    _, ou = simulate_ou_process(kappa=16.0, theta=3.0, sigma=1.1, T=4.0, n_steps=1008, seed=42)
+    fit = calibrate_ou_mle(ou[0], dt=1.0 / 252.0)
+    df = simulate_cointegrated_pair(n_steps=200, seed=42)
+    kf = track_kalman_hedge_ratio(df["x"].to_numpy(), df["y"].to_numpy(), delta=5e-6, obs_var=10.0)
+    print(f"OU kappa={fit['kappa']:.2f}, hl_days={fit['half_life']*252:.1f}, final_beta={kf['beta'][-1]:.3f}")
 `,
-    mathHintLatex: String.raw`S_t = H_t (P_{t-1|t-1} + Q) H_t^\top + R, \qquad K_t = (P_{t-1|t-1} + Q) H_t^\top S_t^{-1}, \qquad z_t = \frac{y_t - H_t \hat{\theta}_{t|t-1}}{\sqrt{S_t}}`,
-    verificationCommand: String.raw`python -m unittest quantlab.tests.test_projects.TestProject2OUAndKalman -v`,
+    mathHintLatex: String.raw`Q = \frac{\delta}{1 - \delta} I_2, \quad S_t = H_t (P_{t-1|t-1} + Q) H_t^\top + R, \quad K_t = (P_{t-1|t-1} + Q) H_t^\top S_t^{-1}, \quad z_t = \frac{y_t - H_t \hat{\theta}_{t|t-1}}{\sqrt{S_t}}`,
+    verificationCommand: String.raw`python -c "import numpy as np; from quantlab.data.synthetic_market import simulate_ou_process, simulate_cointegrated_pair; from quantlab.projects.p2_ou_kalman_stat_arb import exercises as ex, solutions as sol; _, ou = simulate_ou_process(n_steps=400, seed=42); assert np.isclose(ex.calibrate_ou_mle(ou[0])['kappa'], sol.calibrate_ou_mle(ou[0])['kappa'], atol=1e-10); df = simulate_cointegrated_pair(n_steps=200, seed=42); a, b = ex.track_kalman_hedge_ratio(df['x'], df['y'], delta=5e-6, obs_var=10.0), sol.track_kalman_hedge_ratio(df['x'], df['y'], delta=5e-6, obs_var=10.0); assert np.allclose(a['beta'], b['beta'], atol=1e-10); print('PASS: OU & Kalman match reference')"`,
   },
 };

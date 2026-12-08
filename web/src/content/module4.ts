@@ -10,7 +10,7 @@ export const module4: CourseModule = {
   estimatedHours: 6,
   measureTag: 'P-Measure (Alpha)',
   simulatorId: 'rmt-spectrum',
-  simulatorBrief: String.raw`Generate an $N \times T$ synthetic factor-model return panel and inspect the empirical eigenvalue histogram of the sample correlation matrix against the exact analytical Marchenko-Pastur density $\rho_{\text{MP}}(\lambda)$. Vary the aspect ratio $q = N/T$ and sector factor strength to observe the Market Mode, sector outlier spikes, and the out-of-sample minimum-variance risk reduction achieved by RMT Constant-Residual Clipping vs. raw sample Markowitz.`,
+  simulatorBrief: String.raw`Generate an $N \times T$ synthetic factor-model return panel ($T \ge N + 10$, so $q = N/T < 1$) with $K$ full-rank factors (1 market mode + $K - 1$ Gram-Schmidt orthogonalized sector/style contrast modes), and inspect the empirical correlation eigenvalue histogram against the bulk-variance-adjusted analytical Marchenko-Pastur density $\rho_{\text{MP}}(\lambda)$. Vary asset count $N$, lookback days $T$, factor count $K$, factor strength, and random seed to observe detached outlier spikes above $\lambda_+$ and the 250-day out-of-sample Global Minimum-Variance (GMV) volatility reduction achieved by RMT Constant-Residual Clipping vs. raw sample covariance.`,
   physicsBridge: {
     physicsConcept: 'Wigner Random Matrix Ensembles & Heavy-Nuclei Energy Level Spectra',
     physicsEquationLatex: String.raw`\rho_{\text{MP}}(\lambda) = \frac{1}{2\pi \sigma^2 q \lambda}\sqrt{(\lambda_+ - \lambda)(\lambda - \lambda_-)}, \qquad \lambda_{\pm} = \sigma^2\left(1 \pm \sqrt{q}\right)^2`,
@@ -53,7 +53,7 @@ When we inspect the real S&P 500 correlation matrix, **over 90% of its eigenvalu
       ],
       pitfallCallout: {
         title: 'Adjusting sigma^2_bulk When Fitting Marchenko-Pastur to Real Markets',
-        body: String.raw`If the Market Mode alone absorbs 35% of total variance ($\lambda_1 / N = 0.35$), the remaining $N-1$ noise eigenvalues do NOT have average variance $1$—their remaining variance is $\sigma_{\text{bulk}}^2 = 1 - \frac{1}{N}\sum_{i=1}^K \lambda_i \approx 0.65$! If you forget to scale $\lambda_{\pm}$ by $\sigma_{\text{bulk}}^2$, your MP edge is set too high and you accidentally clip genuine sector factors.`,
+        body: String.raw`If the Market Mode alone absorbs 35% of total variance ($\lambda_1 / N = 0.35$), the remaining $N-1$ noise eigenvalues do NOT have average variance $1$—their exact average noise variance is $\sigma_{\text{bulk}}^2 = \frac{1}{N - K}\!\left(N - \sum_{i=1}^K \lambda_i\right) = \frac{1 - \frac{1}{N}\sum_{i=1}^K \lambda_i}{1 - K/N}$ (which simplifies to the classic Laloux et al. approximation $1 - \frac{1}{N}\sum_{i=1}^K \lambda_i \approx 0.65$ when $K \ll N$). If you forget to scale $\lambda_{\pm}$ by $\sigma_{\text{bulk}}^2$, your MP edge is set too high and you accidentally clip genuine sector factors.`,
       },
       pythonSnippet: {
         title: 'Computing Sample Eigenvalue Spectrum vs. Analytical Marchenko-Pastur Density',
@@ -67,22 +67,26 @@ def marchenko_pastur_bounds(q: float, sigma2: float = 1.0) -> tuple[float, float
 rng = np.random.default_rng(7)
 N, T = 120, 300
 q = N / T
-# 1 market factor + 2 sector factors + idiosyncratic noise
+# Full rank-3 loadings: 1 market mode + 2 orthogonal zero-sum sector/style contrast modes
+# (Disjoint sector dummies summing to all-ones would be collinear with B_mkt, yielding only rank 2!)
 f_mkt = rng.normal(0, 0.012, size=(1, T))
 f_sec = rng.normal(0, 0.008, size=(2, T))
 B_mkt = np.ones((N, 1)) * 0.8
 B_sec = np.zeros((N, 2))
-B_sec[:60, 0] = 1.0
-B_sec[60:, 1] = 1.0
+B_sec[:60, 0], B_sec[60:, 0] = 1.0, -1.0       # Sector contrast 1 (orthogonal to market)
+B_sec[::2, 1], B_sec[1::2, 1] = 0.9, -0.9      # Style contrast 2 (orthogonal to both)
 R = B_mkt @ f_mkt + B_sec @ f_sec + rng.normal(0, 0.015, size=(N, T))
 
 corr = np.corrcoef(R)
 eigvals = np.linalg.eigvalsh(corr)[::-1]
-l_min, l_max = marchenko_pastur_bounds(q, sigma2=1.0)
-print(f"q={q:.2f}, raw MP edge={l_max:.2f}, top 6 eigvals={np.round(eigvals[:6], 2)}")
-print(f"Smallest 3 eigvals={np.round(eigvals[-3:], 3)} (raw MP min={l_min:.3f})")`,
+_, l_max_raw = marchenko_pastur_bounds(q, sigma2=1.0)
+sigma2_bulk = float(np.mean(eigvals[3:]))
+l_min_adj, l_max_adj = marchenko_pastur_bounds(q, sigma2=sigma2_bulk)
+print(f"q={q:.2f}, raw MP edge={l_max_raw:.2f}, adj MP edge={l_max_adj:.2f} (sigma2_bulk={sigma2_bulk:.3f})")
+print(f"Top 6 eigvals={np.round(eigvals[:6], 2)}")
+print(f"Smallest 3 eigvals={np.round(eigvals[-3:], 3)} (adj MP min={l_min_adj:.3f})")`,
         explanation:
-          'Generates a 3-factor return panel and confirms that exactly 3 signal eigenvalues detach above the Marchenko-Pastur upper edge while the remaining 117 eigenvalues collapse into the Wishart bulk.',
+          'Generates a full rank-3 factor return panel (1 market + 2 orthogonal zero-sum contrasts) and confirms that exactly 3 signal eigenvalues ([24.04, 16.82, 15.11]) detach above both the raw (2.66) and bulk-adjusted (1.46) Marchenko-Pastur upper edges while the remaining 117 sit cleanly inside [0.074, 1.46].',
       },
     },
     {
@@ -99,15 +103,15 @@ $$\hat{\Sigma}^{-1} = \sum_{k=1}^{N} \frac{1}{\hat{\lambda}_k} \mathbf{v}_k \mat
 Look at the weighting factor $\frac{1}{\hat{\lambda}_k}$! Markowitz optimization **puts the largest portfolio weights on the SMALLEST eigenvalues** $\hat{\lambda}_N \approx \lambda_- = (1 - \sqrt{q})^2$!
 - Those tiny eigenvalues are **100% estimation noise**—spurious linear combinations of stocks that happened by pure luck to cancel out over the past $T$ days.
 - When you invert $\hat{\Sigma}$, the tiny denominator $1/\hat{\lambda}_N$ blows up estimation error by a factor of $30\times$ to $1000\times$!
-- Even for the **Global Minimum-Variance (GMV)** portfolio ($\mathbf{w}_{\text{GMV}} \propto \hat{\Sigma}^{-1}\mathbf{1}$, which doesn't even use noisy return forecasts $\hat{\boldsymbol{\mu}}$!), the ratio of true out-of-sample variance to naive in-sample variance obeys the exact Wishart law:
+- Even for the **Global Minimum-Variance (GMV)** portfolio ($\mathbf{w}_{\text{GMV}} \propto \hat{\Sigma}^{-1}\mathbf{1}$, which doesn't even use noisy return forecasts $\hat{\boldsymbol{\mu}}$!), in the high-dimensional asymptotic limit ($N, T \to \infty$ with $N/T \to q \in (0, 1)$), the ratio of true out-of-sample variance to naive in-sample variance obeys the Wishart law (exact finite-sample expectations for $A \sim \mathcal{W}_N(\Sigma, \nu)$: out-of-sample $\frac{\nu - 1}{\nu - N}$ and in-sample $\frac{\nu - N + 1}{\nu}$, giving $\frac{T - 1}{T - N}$ and $\frac{T - N + 1}{T}$ for zero-mean $\nu = T$, or $\frac{T - 2}{T - N - 1}$ and $\frac{T - N}{T - 1}$ for demeaned $\nu = T - 1$):
 
-$$\frac{\sigma_{\text{out}}^2}{\sigma_{\text{true,opt}}^2} = \frac{1}{1 - q}, \qquad \frac{\sigma_{\text{in}}^2}{\sigma_{\text{true,opt}}^2} = 1 - q \implies \frac{\sigma_{\text{out}}}{\sigma_{\text{in}}} = \frac{1}{1 - q}$$
+$$\frac{\sigma_{\text{out}}^2}{\sigma_{\text{true,opt}}^2} \to \frac{1}{1 - q}, \qquad \frac{\sigma_{\text{in}}^2}{\sigma_{\text{true,opt}}^2} \to 1 - q \implies \frac{\sigma_{\text{out}}}{\sigma_{\text{in}}} \to \frac{1}{1 - q}$$
 
 At $q = 0.8$ ($N = 400$ stocks, $T = 500$ days), your backtest claims your risk is $\sqrt{0.2} = 0.45\times$ of truth while your **realized out-of-sample risk is $5\times$ larger than your backtest predicted**! And at $q \ge 1$ ($N \ge T$), $\hat{\Sigma}$ is strictly singular and non-invertible.`,
       keyFormulas: [
         {
-          label: 'Exact Out-of-Sample Variance Inflation of Raw Markowitz',
-          latex: String.raw`\frac{\sigma_{\text{out}}^2}{\sigma_{\text{oracle}}^2} = \frac{1}{1 - q}, \qquad \frac{\sigma_{\text{out}}}{\sigma_{\text{in}}} = \frac{1}{1 - q} \quad (q = N/T < 1)`,
+          label: 'Asymptotic Out-of-Sample Variance Inflation of Raw Markowitz',
+          latex: String.raw`\frac{\sigma_{\text{out}}^2}{\sigma_{\text{oracle}}^2} \approx \frac{1}{1 - q}, \qquad \frac{\sigma_{\text{out}}}{\sigma_{\text{in}}} \approx \frac{1}{1 - q} \quad (N, T \to \infty,\; q = N/T < 1)`,
           intuition: 'Even with zero alpha estimation error, finite-sample covariance inversion inflates out-of-sample variance by 1/(1-q) while simultaneously understating in-sample risk by (1-q).',
         },
         {
@@ -192,7 +196,6 @@ def rmt_clip_correlation(corr: np.ndarray, q: float) -> np.ndarray:
     eigvals, eigvecs = np.linalg.eigh(corr)
     order = np.argsort(eigvals)[::-1]
     eigvals, eigvecs = eigvals[order], eigvecs[:, order]
-    N = len(eigvals)
 
     # Iteratively estimate bulk variance sigma2 excluding signal spikes
     sigma2 = 1.0
@@ -240,7 +243,7 @@ where:
 - **$\text{TC}$ (Transfer Coefficient):** The correlation between your unconstrained optimal weights $\mathbf{w}^* \propto \Sigma^{-1}\boldsymbol{\alpha}$ and your *actual implemented* weights $\mathbf{w}_{\text{impl}}$ after long-only constraints, position caps, and turnover/cost penalties ($\text{TC} \in [0, 1]$). Long-only funds suffer severe $\text{TC}$ loss ($\sim 0.4$–$0.6$) because they cannot short negative-alpha stocks; market-neutral hedge funds preserve $\text{TC} \approx 0.8$–$0.95$.
 
 **Why This Law Explains Institutional Quant Research:**
-Suppose you build a signal with a seemingly tiny $\text{IC} = 0.03$. On a single stock ($BR = 12$ monthly bets), $\text{IR} \approx 0.03\sqrt{12} \approx 0.10$—completely untradable! Across $N = 1{,}000$ factor-neutral stocks rebalanced weekly ($\text{BR}_{\text{eff}} \approx 10{,}000$, $\text{TC} = 0.8$), the **exact same weak $0.03$ signal** delivers:
+Suppose you build a signal with a seemingly tiny $\text{IC} = 0.03$. On a single stock ($\text{BR} = 12$ monthly bets), $\text{IR} \approx 0.03\sqrt{12} \approx 0.10$—completely untradable! Across $N = 1{,}000$ factor-neutral stocks rebalanced weekly ($\text{BR}_{\text{eff}} \approx 10{,}000$, $\text{TC} = 0.8$), the **exact same weak $0.03$ signal** delivers:
 
 $$\text{IR} \approx 0.03 \times \sqrt{10{,}000} \times 0.8 = 2.40!$$
 
@@ -315,7 +318,7 @@ print("Dollar exposure:", round(float(B[:, 0] @ w), 10),
         String.raw`In-sample $= 0.50\,\sigma_{\text{oracle}}^2$, out-of-sample $= 2.00\,\sigma_{\text{oracle}}^2$`,
       ],
       correctIndex: 1,
-      explanation: String.raw`Under Wishart sampling with $q = N/T = 0.75$, the exact variance ratios are $\sigma_{\text{in}}^2/\sigma_{\text{oracle}}^2 = 1 - q = 0.25$ and $\sigma_{\text{out}}^2/\sigma_{\text{oracle}}^2 = \frac{1}{1 - q} = 4.00$. Realized out-of-sample variance is 16 times larger than the backtest's in-sample variance (a 4x ratio in volatility!).`,
+      explanation: String.raw`Under Wishart sampling with $q = N/T = 0.75$, the asymptotic variance ratios ($N, T \to \infty$) are $\sigma_{\text{in}}^2/\sigma_{\text{oracle}}^2 \approx 1 - q = 0.25$ and $\sigma_{\text{out}}^2/\sigma_{\text{oracle}}^2 \approx \frac{1}{1 - q} = 4.00$ (exact finite-sample expectations at $N=150, T=200$: $\frac{T-N+1}{T} = 0.255$ in-sample and $\frac{T-1}{T-N} = 3.98$ out-of-sample for zero-mean $\nu = T$; or $\frac{T-N}{T-1} \approx 0.251$ and $\frac{T-2}{T-N-1} \approx 4.041$ for demeaned $\nu = T - 1$). Realized out-of-sample variance is ~16 times larger than the backtest's in-sample variance (a ~4x ratio in volatility!).`,
     },
     {
       id: 'm4-q3',
@@ -375,9 +378,14 @@ def denoise_covariance_rmt(returns: np.ndarray) -> np.ndarray:
     R = np.asarray(returns, dtype=float)
     T, N = R.shape
     q = N / float(T)
-    stds = np.std(R, axis=0, ddof=1)
-    stds = np.where(stds > 1e-12, stds, 1e-12)
-    corr = np.corrcoef(R, rowvar=False)
+    stds_raw = np.std(R, axis=0, ddof=1)
+    const_mask = stds_raw <= 1e-12
+    stds = np.where(const_mask, 1e-12, stds_raw)
+    centered = R - np.mean(R, axis=0, keepdims=True)
+    Z = np.where(const_mask[None, :], 0.0, centered / stds[None, :])
+    corr = (Z.T @ Z) / max(T - 1, 1)
+    corr = 0.5 * (corr + corr.T)
+    np.fill_diagonal(corr, 1.0)
 
     eigvals, eigvecs = np.linalg.eigh(corr)
     order = np.argsort(eigvals)[::-1]

@@ -1,5 +1,6 @@
 import { Activity } from 'lucide-react';
 import type { SimulatorId } from '../types/course';
+import { MathMarkdown } from '../components/MathMarkdown';
 import { StylizedFactsSim } from './StylizedFactsSim';
 import { DeltaHedgingSim } from './DeltaHedgingSim';
 import { OuKalmanSim } from './OuKalmanSim';
@@ -30,7 +31,7 @@ const SIMULATOR_LABELS: Record<SimulatorId, { name: string; tag: string }> = {
     tag: 'MODULE 4 · PORTFOLIO SPECTRAL CLEANING',
   },
   'ml-purged-cv': {
-    name: 'Purged Walk-Forward CV vs. Leaky K-Fold Leakage Lab',
+    name: 'Purged & Embargoed K-Fold CV vs. Leaky K-Fold Leakage Lab',
     tag: 'MODULE 5 · FINANCIAL ML VALIDATION',
   },
   'almgren-chriss': {
@@ -57,7 +58,7 @@ export function SimulatorHost({ simulatorId, brief }: SimulatorHostProps) {
           </h3>
         </div>
         <p style={{ margin: 0, fontSize: 13, color: 'var(--text-muted)', maxWidth: 460 }}>
-          {brief}
+          <MathMarkdown content={brief} inline />
         </p>
       </div>
 

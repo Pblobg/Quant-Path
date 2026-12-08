@@ -26,9 +26,16 @@ export function ProjectsExplorer({ projects }: ProjectsExplorerProps) {
   const active = projects.find((p) => p.id === selectedId) ?? projects[0];
 
   const copyText = (text: string, key: string) => {
-    navigator.clipboard?.writeText(text).catch(() => {});
-    setCopiedKey(key);
-    window.setTimeout(() => setCopiedKey((c) => (c === key ? null : c)), 1800);
+    if (!navigator.clipboard?.writeText) return;
+    navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        setCopiedKey(key);
+        window.setTimeout(() => setCopiedKey((c) => (c === key ? null : c)), 1800);
+      })
+      .catch(() => {
+        // Clipboard unavailable or denied — do not show false confirmation
+      });
   };
 
   if (!active) {
@@ -46,7 +53,9 @@ export function ProjectsExplorer({ projects }: ProjectsExplorerProps) {
           <span className="badge badge-primary">
             <FolderGit2 size={12} /> PYTHON RESEARCH LAB
           </span>
-          <span className="badge badge-emerald">4 Hands-On Quantitative Implementations</span>
+          <span className="badge badge-emerald">
+            {projects.length} Hands-On Quantitative Implementations
+          </span>
         </div>
         <h1 className="page-title">Projects &amp; Python Lab Explorer</h1>
         <p className="page-subtitle">
@@ -196,6 +205,8 @@ export function ProjectsExplorer({ projects }: ProjectsExplorerProps) {
                 <button
                   type="button"
                   className="btn btn-sm"
+                  aria-label={`Copy ${item.label.toLowerCase()} command`}
+                  title={copiedKey === `${active.id}-${item.key}` ? 'Copied' : `Copy ${item.label}`}
                   onClick={() => copyText(item.cmd, `${active.id}-${item.key}`)}
                 >
                   {copiedKey === `${active.id}-${item.key}` ? <Check size={13} /> : <Copy size={13} />}
@@ -274,6 +285,7 @@ export function ProjectsExplorer({ projects }: ProjectsExplorerProps) {
                 >
                   <button
                     type="button"
+                    aria-expanded={isOpen}
                     onClick={() => setOpenQaIdx(isOpen ? null : idx)}
                     style={{
                       width: '100%',
@@ -291,8 +303,8 @@ export function ProjectsExplorer({ projects }: ProjectsExplorerProps) {
                       cursor: 'pointer',
                     }}
                   >
-                    <span>{qa.question}</span>
-                    {isOpen ? <ChevronUp size={16} /> : <ChevronDown size={16} />}
+                    <MathMarkdown content={qa.question} inline />
+                    {isOpen ? <ChevronUp size={16} style={{ flexShrink: 0 }} /> : <ChevronDown size={16} style={{ flexShrink: 0 }} />}
                   </button>
                   {isOpen && (
                     <div

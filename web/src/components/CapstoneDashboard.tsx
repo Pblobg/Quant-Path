@@ -33,6 +33,7 @@ export interface CapstoneResults {
     rmtTcOptimalNetCumRet: number[];
     rmtTcOptimalGrossCumRet: number[];
     sampleMarkowitzNetCumRet: number[];
+    rmtNoTcMarkowitzNetCumRet?: number[];
     naiveDecileNetCumRet: number[];
   };
   icDecay: {
@@ -65,6 +66,140 @@ export interface CapstoneResults {
     dailyTurnover: number;
     breakevenCostBps: number;
   };
+}
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function isFiniteNum(v: unknown): v is number {
+  return typeof v === 'number' && Number.isFinite(v);
+}
+
+function isNonEmptyStr(v: unknown): v is string {
+  return typeof v === 'string' && v.trim().length > 0;
+}
+
+function isFiniteNumArrayOfLen(v: unknown, expectedLen: number): v is number[] {
+  return Array.isArray(v) && v.length === expectedLen && v.every(isFiniteNum);
+}
+
+export function validateCapstoneResults(
+  raw: unknown
+): { ok: true; data: CapstoneResults } | { ok: false; reason: string } {
+  if (!isRecord(raw)) return { ok: false, reason: 'Root JSON payload must be an object' };
+
+  const meta = raw.metadata;
+  if (!isRecord(meta)) return { ok: false, reason: 'Missing metadata object' };
+  if (!isNonEmptyStr(meta.title)) return { ok: false, reason: 'Invalid metadata.title' };
+  for (const k of ['nAssets', 'nDays', 'oosDays', 'horizonDays'] as const) {
+    if (!isFiniteNum(meta[k]) || meta[k] <= 0) {
+      return { ok: false, reason: `Invalid metadata.${k}` };
+    }
+  }
+  if (!isFiniteNum(meta.costBps) || meta.costBps < 0) {
+    return { ok: false, reason: 'Invalid metadata.costBps' };
+  }
+
+  const models = raw.models;
+  if (!Array.isArray(models) || models.length === 0) {
+    return { ok: false, reason: 'Missing or empty models array' };
+  }
+  for (let i = 0; i < models.length; i++) {
+    const m = models[i];
+    if (!isRecord(m) || !isNonEmptyStr(m.name)) {
+      return { ok: false, reason: `Invalid models[${i}].name` };
+    }
+    for (const k of [
+      'meanRankIC',
+      'icir',
+      'icTStat',
+      'grossSharpe',
+      'netSharpe',
+      'annualTurnover',
+      'maxDrawdown',
+    ] as const) {
+      if (!isFiniteNum(m[k])) {
+        return { ok: false, reason: `Non-finite models[${i}].${k}` };
+      }
+    }
+  }
+
+  const strat = raw.strategies;
+  if (!isRecord(strat)) return { ok: false, reason: 'Missing strategies object' };
+  if (!Array.isArray(strat.dates) || strat.dates.length === 0 || !strat.dates.every(isNonEmptyStr)) {
+    return { ok: false, reason: 'Missing or invalid strategies.dates' };
+  }
+  const nDates = strat.dates.length;
+  for (const k of [
+    'rmtTcOptimalNetCumRet',
+    'rmtTcOptimalGrossCumRet',
+    'sampleMarkowitzNetCumRet',
+    'naiveDecileNetCumRet',
+  ] as const) {
+    if (!isFiniteNumArrayOfLen(strat[k], nDates)) {
+      return { ok: false, reason: `Invalid or length-mismatched strategies.${k}` };
+    }
+  }
+  if (
+    strat.rmtNoTcMarkowitzNetCumRet !== undefined &&
+    !isFiniteNumArrayOfLen(strat.rmtNoTcMarkowitzNetCumRet, nDates)
+  ) {
+    return { ok: false, reason: 'Invalid or length-mismatched strategies.rmtNoTcMarkowitzNetCumRet' };
+  }
+
+  const icDecay = raw.icDecay;
+  if (!Array.isArray(icDecay) || icDecay.length === 0) {
+    return { ok: false, reason: 'Missing or empty icDecay array' };
+  }
+  for (let i = 0; i < icDecay.length; i++) {
+    const row = icDecay[i];
+    if (!isRecord(row)) return { ok: false, reason: `Invalid icDecay[${i}]` };
+    for (const k of ['horizon', 'ridgeIC', 'gbdtIC', 'ensembleIC'] as const) {
+      if (!isFiniteNum(row[k])) return { ok: false, reason: `Non-finite icDecay[${i}].${k}` };
+    }
+  }
+
+  const leak = raw.leakageExperiment;
+  if (!isRecord(leak)) return { ok: false, reason: 'Missing leakageExperiment object' };
+  for (const k of [
+    'naiveKFoldNoiseSharpe',
+    'purgedWalkForwardNoiseSharpe',
+    'naiveKFoldNoiseIC',
+    'purgedWalkForwardNoiseIC',
+  ] as const) {
+    if (!isFiniteNum(leak[k])) return { ok: false, reason: `Non-finite leakageExperiment.${k}` };
+  }
+
+  const rmt = raw.rmtDiagnostics;
+  if (!isRecord(rmt)) return { ok: false, reason: 'Missing rmtDiagnostics object' };
+  for (const k of [
+    'qRatio',
+    'lambdaPlus',
+    'rawConditionNumber',
+    'rmtConditionNumber',
+    'oosRealizedVolSample',
+    'oosRealizedVolRmt',
+  ] as const) {
+    if (!isFiniteNum(rmt[k])) return { ok: false, reason: `Non-finite rmtDiagnostics.${k}` };
+  }
+
+  const hm = raw.headlineMetrics;
+  if (!isRecord(hm)) return { ok: false, reason: 'Missing headlineMetrics object' };
+  for (const k of [
+    'netSharpe',
+    'grossSharpe',
+    'deflatedSharpeProb',
+    'meanRankIC',
+    'icir',
+    'maxDrawdown',
+    'dailyTurnover',
+    'breakevenCostBps',
+  ] as const) {
+    if (!isFiniteNum(hm[k])) return { ok: false, reason: `Non-finite headlineMetrics.${k}` };
+  }
+
+  return { ok: true, data: raw as unknown as CapstoneResults };
 }
 
 function buildFallbackData(): CapstoneResults {
@@ -144,11 +279,11 @@ function buildFallbackData(): CapstoneResults {
       naiveDecileNetCumRet: naive,
     },
     icDecay: [
-      { horizon: 1, ridgeIC: 0.032, gbdtIC: 0.039, ensembleIC: 0.045 },
-      { horizon: 3, ridgeIC: 0.037, gbdtIC: 0.043, ensembleIC: 0.050 },
-      { horizon: 5, ridgeIC: 0.038, gbdtIC: 0.044, ensembleIC: 0.051 },
-      { horizon: 10, ridgeIC: 0.029, gbdtIC: 0.033, ensembleIC: 0.039 },
-      { horizon: 20, ridgeIC: 0.018, gbdtIC: 0.019, ensembleIC: 0.024 },
+      { horizon: 1, ridgeIC: 0.026, gbdtIC: 0.028, ensembleIC: 0.029 },
+      { horizon: 2, ridgeIC: 0.025, gbdtIC: 0.024, ensembleIC: 0.026 },
+      { horizon: 5, ridgeIC: 0.023, gbdtIC: 0.021, ensembleIC: 0.024 },
+      { horizon: 10, ridgeIC: 0.019, gbdtIC: 0.015, ensembleIC: 0.018 },
+      { horizon: 20, ridgeIC: 0.014, gbdtIC: 0.012, ensembleIC: 0.014 },
     ],
     leakageExperiment: {
       naiveKFoldNoiseSharpe: 2.84,
@@ -178,38 +313,52 @@ function buildFallbackData(): CapstoneResults {
 }
 
 export function CapstoneDashboard() {
-  const [data, setData] = useState<CapstoneResults>(() => buildFallbackData());
+  const dataUrl = `${import.meta.env.BASE_URL}data/capstone_results.json`;
+  const [data, setData] = useState<CapstoneResults | null>(null);
   const [sourceStatus, setSourceStatus] = useState<'loading' | 'live' | 'fallback'>('loading');
+  const [fallbackReason, setFallbackReason] = useState<string | null>(null);
   const [hoverIdx, setHoverIdx] = useState<number | null>(null);
   const [showSeries, setShowSeries] = useState({
     rmtGross: true,
     rmtNet: true,
+    rmtNoTc: true,
     markowitz: true,
     naive: true,
   });
 
   useEffect(() => {
     let active = true;
-    fetch(`${import.meta.env.BASE_URL}data/capstone_results.json`, { cache: 'no-store' })
+    fetch(dataUrl, { cache: 'no-store' })
       .then((res) => {
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return res.json();
       })
-      .then((json: CapstoneResults) => {
-        if (active && json?.headlineMetrics && json?.strategies?.dates?.length > 0) {
-          setData(json);
+      .then((json: unknown) => {
+        if (!active) return;
+        const validated = validateCapstoneResults(json);
+        if (validated.ok) {
+          setData(validated.data);
+          setFallbackReason(null);
           setSourceStatus('live');
-        } else if (active) {
+        } else {
+          setData(buildFallbackData());
+          setFallbackReason(validated.reason);
           setSourceStatus('fallback');
         }
       })
-      .catch(() => {
-        if (active) setSourceStatus('fallback');
+      .catch((err: unknown) => {
+        if (!active) return;
+        const msg = err instanceof Error ? err.message : 'Network or parse failure';
+        setData(buildFallbackData());
+        setFallbackReason(msg);
+        setSourceStatus('fallback');
       });
     return () => {
       active = false;
     };
-  }, []);
+  }, [dataUrl]);
+
+  const hasRmtNoTc = Boolean(data?.strategies.rmtNoTcMarkowitzNetCumRet);
 
   // Equity Curve SVG
   const eqSvg = useMemo(() => {
@@ -219,11 +368,18 @@ export function CapstoneDashboard() {
     const pw = W - pad.l - pad.r;
     const ph = H - pad.t - pad.b;
 
+    if (!data) {
+      return null;
+    }
+
     const s = data.strategies;
     const n = s.dates.length;
     const vals: number[] = [0];
     if (showSeries.rmtGross) vals.push(...s.rmtTcOptimalGrossCumRet);
     if (showSeries.rmtNet) vals.push(...s.rmtTcOptimalNetCumRet);
+    if (showSeries.rmtNoTc && s.rmtNoTcMarkowitzNetCumRet) {
+      vals.push(...s.rmtNoTcMarkowitzNetCumRet);
+    }
     if (showSeries.markowitz) vals.push(...s.sampleMarkowitzNetCumRet);
     if (showSeries.naive) vals.push(...s.naiveDecileNetCumRet);
 
@@ -248,10 +404,11 @@ export function CapstoneDashboard() {
       yScale,
       grossPoly: toPoly(s.rmtTcOptimalGrossCumRet),
       netPoly: toPoly(s.rmtTcOptimalNetCumRet),
+      rmtNoTcPoly: s.rmtNoTcMarkowitzNetCumRet ? toPoly(s.rmtNoTcMarkowitzNetCumRet) : '',
       markPoly: toPoly(s.sampleMarkowitzNetCumRet),
       naivePoly: toPoly(s.naiveDecileNetCumRet),
     };
-  }, [data.strategies, showSeries]);
+  }, [data, showSeries]);
 
   // IC Decay SVG
   const icSvg = useMemo(() => {
@@ -261,9 +418,13 @@ export function CapstoneDashboard() {
     const pw = W - pad.l - pad.r;
     const ph = H - pad.t - pad.b;
 
+    if (!data) {
+      return null;
+    }
+
     const allIC = data.icDecay.flatMap((d) => [d.ridgeIC, d.gbdtIC, d.ensembleIC]);
     const minIC = Math.min(0, ...allIC) - 0.005;
-    const maxIC = Math.max(0.05, ...allIC) * 1.15;
+    const maxIC = Math.max(0.035, ...allIC) * 1.15;
     const n = data.icDecay.length;
 
     const xScale = (i: number) => pad.l + (i / Math.max(n - 1, 1)) * pw;
@@ -274,11 +435,44 @@ export function CapstoneDashboard() {
     const ensPoly = data.icDecay.map((d, i) => `${xScale(i).toFixed(1)},${yScale(d.ensembleIC).toFixed(1)}`).join(' ');
 
     return { W, H, pad, pw, ph, minIC, maxIC, xScale, yScale, ridgePoly, gbdtPoly, ensPoly };
-  }, [data.icDecay]);
+  }, [data]);
+
+  if (sourceStatus === 'loading' || !data || !eqSvg || !icSvg) {
+    return (
+      <div>
+        <header className="page-header">
+          <div className="eyebrow-row">
+            <span className="badge badge-primary">
+              <BarChart3 size={12} /> CAPSTONE TEARSHEET
+            </span>
+            <span className="badge">
+              <Database size={12} /> LOADING PIPELINE JSON ({dataUrl})…
+            </span>
+          </div>
+          <h1 className="page-title">Cross-Sectional Statistical Arbitrage Capstone</h1>
+          <p className="page-subtitle">
+            Fetching and validating out-of-sample walk-forward tearsheet results from{' '}
+            <code>{dataUrl}</code>…
+          </p>
+        </header>
+        <section
+          className="card"
+          role="status"
+          aria-live="polite"
+          style={{ padding: '40px 24px', textAlign: 'center', color: 'var(--text-muted)' }}
+        >
+          Loading validated capstone metrics, equity curves, and RMT diagnostics…
+        </section>
+      </div>
+    );
+  }
 
   const hm = data.headlineMetrics;
   const leak = data.leakageExperiment;
   const rmt = data.rmtDiagnostics;
+  const bestNetSharpe = Math.max(...data.models.map((x) => x.netSharpe));
+  const safeHoverIdx =
+    hoverIdx !== null && hoverIdx >= 0 && hoverIdx < data.strategies.dates.length ? hoverIdx : null;
 
   return (
     <div>
@@ -289,11 +483,15 @@ export function CapstoneDashboard() {
           </span>
           {sourceStatus === 'live' ? (
             <span className="badge badge-emerald">
-              <CheckCircle2 size={12} /> LIVE PIPELINE JSON (/data/capstone_results.json)
+              <CheckCircle2 size={12} /> LIVE PIPELINE JSON ({dataUrl})
             </span>
           ) : (
-            <span className="badge badge-amber">
-              <Database size={12} /> FALLBACK SAMPLE DATA (RUN PYTHON PIPELINE TO REFRESH)
+            <span
+              className="badge badge-amber"
+              title={fallbackReason ? `Fallback reason: ${fallbackReason}` : undefined}
+            >
+              <Database size={12} /> FALLBACK SAMPLE DATA
+              {fallbackReason ? ` (${fallbackReason})` : ' (RUN PYTHON PIPELINE TO REFRESH)'}
             </span>
           )}
           <span className="badge">
@@ -307,10 +505,27 @@ export function CapstoneDashboard() {
         </p>
       </header>
 
-      {/* Headline Telemetry */}
+      {/* Headline Telemetry (Primary Strategy: IC-Weighted Ensemble + RMT TC-Opt) */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          flexWrap: 'wrap',
+          gap: 8,
+          marginBottom: 8,
+        }}
+      >
+        <span className="metric-label" style={{ margin: 0 }}>
+          Headline Strategy Metrics — IC-Weighted Ensemble (RMT + TC-Aware ADMM)
+        </span>
+        <span style={{ fontSize: 11.5, color: 'var(--text-faint)' }} className="mono">
+          Primary combined engine · see leaderboard below for individual models
+        </span>
+      </div>
       <div className="metrics-grid">
         <div className="metric-card">
-          <div className="metric-label">Net Sharpe Ratio</div>
+          <div className="metric-label">Ensemble Net Sharpe</div>
           <div className="metric-value tabular-nums text-emerald">{hm.netSharpe.toFixed(2)}</div>
           <div className="metric-sub">Gross SR: {hm.grossSharpe.toFixed(2)}</div>
         </div>
@@ -322,12 +537,12 @@ export function CapstoneDashboard() {
           <div className="metric-sub">Bailey–López de Prado DSR</div>
         </div>
         <div className="metric-card">
-          <div className="metric-label">Mean Rank IC</div>
+          <div className="metric-label">Ensemble Mean Rank IC</div>
           <div className="metric-value tabular-nums text-cyan">{hm.meanRankIC.toFixed(4)}</div>
-          <div className="metric-sub">ICIR: {hm.icir.toFixed(2)}</div>
+          <div className="metric-sub">Daily ICIR: {hm.icir.toFixed(2)}</div>
         </div>
         <div className="metric-card">
-          <div className="metric-label">Max Drawdown</div>
+          <div className="metric-label">Ensemble Max Drawdown</div>
           <div className="metric-value tabular-nums text-rose">{(hm.maxDrawdown * 100).toFixed(1)}%</div>
           <div className="metric-sub">OOS Peak-to-Trough</div>
         </div>
@@ -349,12 +564,15 @@ export function CapstoneDashboard() {
       <section className="card" style={{ marginBottom: 20 }}>
         <div className="card-header" style={{ flexWrap: 'wrap' }}>
           <h2 className="card-title">
-            <Activity size={17} color="var(--accent-cyan)" /> Out-of-Sample Cumulative Return Comparison
+            <Activity size={17} color="var(--accent-cyan)" /> Out-of-Sample Cumulative Return Comparison (IC-Weighted Ensemble)
           </h2>
           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 10 }}>
             {[
               { key: 'rmtGross', label: 'RMT TC-Opt (Gross)', color: 'var(--chart-2)' },
               { key: 'rmtNet', label: 'RMT TC-Opt (Net)', color: 'var(--chart-3)' },
+              ...(hasRmtNoTc
+                ? [{ key: 'rmtNoTc', label: 'RMT Markowitz No-TC (Net)', color: 'var(--chart-6)' }]
+                : []),
               { key: 'markowitz', label: 'Sample Markowitz (Net)', color: 'var(--chart-4)' },
               { key: 'naive', label: 'Naive Decile L/S (Net)', color: 'var(--chart-5)' },
             ].map((item) => {
@@ -363,6 +581,7 @@ export function CapstoneDashboard() {
                 <button
                   key={item.key}
                   type="button"
+                  aria-pressed={showSeries[k]}
                   className={`pill-btn ${showSeries[k] ? 'active' : ''}`}
                   style={{
                     display: 'inline-flex',
@@ -387,6 +606,7 @@ export function CapstoneDashboard() {
           onMouseLeave={() => setHoverIdx(null)}
           onMouseMove={(e) => {
             const rect = e.currentTarget.getBoundingClientRect();
+            if (rect.width <= 0) return;
             const relX = ((e.clientX - rect.left) / rect.width) * eqSvg.W;
             const frac = (relX - eqSvg.pad.l) / eqSvg.pw;
             const idx = Math.max(0, Math.min(eqSvg.n - 1, Math.round(frac * (eqSvg.n - 1))));
@@ -419,6 +639,16 @@ export function CapstoneDashboard() {
           {showSeries.markowitz && (
             <polyline fill="none" stroke="var(--chart-4)" strokeWidth={1.8} strokeOpacity={0.85} points={eqSvg.markPoly} />
           )}
+          {showSeries.rmtNoTc && hasRmtNoTc && (
+            <polyline
+              fill="none"
+              stroke="var(--chart-6)"
+              strokeWidth={1.8}
+              strokeOpacity={0.88}
+              strokeDasharray="3 3"
+              points={eqSvg.rmtNoTcPoly}
+            />
+          )}
           {showSeries.rmtGross && (
             <polyline
               fill="none"
@@ -432,10 +662,10 @@ export function CapstoneDashboard() {
             <polyline fill="none" stroke="var(--chart-3)" strokeWidth={2.6} points={eqSvg.netPoly} />
           )}
 
-          {hoverIdx !== null && (
+          {safeHoverIdx !== null && (
             <line
-              x1={eqSvg.xScale(hoverIdx)}
-              x2={eqSvg.xScale(hoverIdx)}
+              x1={eqSvg.xScale(safeHoverIdx)}
+              x2={eqSvg.xScale(safeHoverIdx)}
               y1={eqSvg.pad.t}
               y2={eqSvg.pad.t + eqSvg.ph}
               stroke="var(--text-muted)"
@@ -468,25 +698,31 @@ export function CapstoneDashboard() {
             gap: 16,
           }}
         >
-          {hoverIdx !== null ? (
+          {safeHoverIdx !== null ? (
             <>
-              <strong>{data.strategies.dates[hoverIdx]}</strong>
+              <strong>{data.strategies.dates[safeHoverIdx]}</strong>
               <span className="text-emerald">
-                RMT Net: {(data.strategies.rmtTcOptimalNetCumRet[hoverIdx] * 100).toFixed(2)}%
+                RMT Net: {(data.strategies.rmtTcOptimalNetCumRet[safeHoverIdx] * 100).toFixed(2)}%
               </span>
               <span className="text-cyan">
-                RMT Gross: {(data.strategies.rmtTcOptimalGrossCumRet[hoverIdx] * 100).toFixed(2)}%
+                RMT Gross: {(data.strategies.rmtTcOptimalGrossCumRet[safeHoverIdx] * 100).toFixed(2)}%
               </span>
+              {hasRmtNoTc && data.strategies.rmtNoTcMarkowitzNetCumRet && (
+                <span style={{ color: 'var(--chart-6)' }}>
+                  RMT No-TC: {(data.strategies.rmtNoTcMarkowitzNetCumRet[safeHoverIdx] * 100).toFixed(2)}%
+                </span>
+              )}
               <span className="text-amber">
-                Markowitz: {(data.strategies.sampleMarkowitzNetCumRet[hoverIdx] * 100).toFixed(2)}%
+                Markowitz: {(data.strategies.sampleMarkowitzNetCumRet[safeHoverIdx] * 100).toFixed(2)}%
               </span>
               <span className="text-rose">
-                Naive L/S: {(data.strategies.naiveDecileNetCumRet[hoverIdx] * 100).toFixed(2)}%
+                Naive L/S: {(data.strategies.naiveDecileNetCumRet[safeHoverIdx] * 100).toFixed(2)}%
               </span>
             </>
           ) : (
             <span style={{ color: 'var(--text-muted)' }}>
-              Move cursor across the equity chart to inspect date-by-date cumulative returns across all four portfolio constructors.
+              Move cursor across the equity chart to inspect date-by-date cumulative returns across all{' '}
+              {hasRmtNoTc ? 'five' : 'four'} portfolio constructors.
             </span>
           )}
         </div>
@@ -506,7 +742,7 @@ export function CapstoneDashboard() {
               <tr>
                 <th>Model / Engine</th>
                 <th>Mean Rank IC</th>
-                <th>ICIR</th>
+                <th>Daily ICIR</th>
                 <th>IC t-Stat</th>
                 <th>Gross Sharpe</th>
                 <th>Net Sharpe</th>
@@ -516,8 +752,7 @@ export function CapstoneDashboard() {
             </thead>
             <tbody>
               {data.models.map((m, i) => {
-                const isBest =
-                  m.netSharpe === Math.max(...data.models.map((x) => x.netSharpe));
+                const isBest = m.netSharpe === bestNetSharpe;
                 return (
                   <tr key={i} style={isBest ? { background: 'var(--accent-emerald-soft)' } : undefined}>
                     <td style={{ fontWeight: isBest ? 600 : 500, color: 'var(--text-primary)' }}>
@@ -545,7 +780,12 @@ export function CapstoneDashboard() {
         {/* IC Decay Term Structure */}
         <section className="card">
           <div className="card-header">
-            <h2 className="card-title">Signal Decay Term Structure (Rank IC vs. Horizon)</h2>
+            <div>
+              <h2 className="card-title">Marginal 1-Day IC Decay (Rank IC vs. Horizon)</h2>
+              <div style={{ fontSize: 11.5, color: 'var(--text-faint)', marginTop: 2 }}>
+                Non-overlapping forward 1-day return correlation at lag h
+              </div>
+            </div>
             <div className="chart-legend">
               <span className="legend-item"><span className="legend-line" style={{ background: 'var(--chart-1)' }} /> Ridge</span>
               <span className="legend-item"><span className="legend-line" style={{ background: 'var(--chart-4)' }} /> GBDT</span>
@@ -629,11 +869,13 @@ export function CapstoneDashboard() {
                 <div className="metric-sub">Raw: {rmt.rawConditionNumber.toFixed(0)}</div>
               </div>
               <div className="metric-card">
-                <div className="metric-label">OOS Realized Vol</div>
+                <div className="metric-label">OOS GMV Realized Vol</div>
                 <div className="metric-value tabular-nums text-cyan" style={{ fontSize: 16 }}>
                   {(rmt.oosRealizedVolRmt * 100).toFixed(1)}%
                 </div>
-                <div className="metric-sub">Sample: {(rmt.oosRealizedVolSample * 100).toFixed(1)}%</div>
+                <div className="metric-sub">
+                  Zero-alpha GMV · Sample: {(rmt.oosRealizedVolSample * 100).toFixed(1)}%
+                </div>
               </div>
             </div>
           </div>
