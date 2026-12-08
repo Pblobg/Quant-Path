@@ -220,10 +220,22 @@ def ols_static_hedge_ratio(
     y: np.ndarray,
     train_end: int | None = None,
 ) -> dict[str, object]:
-    """Fit a static OLS hedge ratio ``y = alpha + beta * x + spread``."""
+    """Fit a static OLS hedge ratio ``y = alpha + beta * x + spread``.
+
+    Notes
+    -----
+    When ``train_end is None`` (default), ``(alpha, beta, spread_mean, spread_std)``
+    are estimated on the **full** sample ``x, y``. Passing the resulting full-sample
+    ``z_score`` directly into a backtest over the same window introduces lookahead
+    bias. For strictly causal out-of-sample evaluation, pass an explicit integer
+    ``train_end`` and evaluate / backtest strictly on ``[train_end:]`` (e.g. via
+    ``backtest_pair_strategy(..., warmup=train_end)``).
+    """
     x_arr = np.asarray(x, dtype=np.float64)
     y_arr = np.asarray(y, dtype=np.float64)
     end = x_arr.size if train_end is None else int(train_end)
+    if end < 2 or end > x_arr.size:
+        raise ValueError(f"`train_end` must satisfy 2 <= train_end <= {x_arr.size}, got {end}.")
 
     design = np.column_stack([np.ones(end), x_arr[:end]])
     coef, _, _, _ = np.linalg.lstsq(design, y_arr[:end], rcond=None)
@@ -336,15 +348,21 @@ def backtest_pair_strategy(
     warmup: int = 30,
     annualization: int = 252,
 ) -> dict[str, object]:
-    """Causal dollar-neutral pair-trading backtester net of proportional bid-ask costs.
+    """Causal beta/spread-neutral (unit gross notional) pair-trading backtester net of bid-ask costs.
 
     At close ``t``, given innovation ``z_t`` and dynamic hedge ratio ``beta_t``:
-    - Long spread (``+1``): long ``Y``, short ``beta_t * X`` when ``z_t < -entry_z``.
-    - Short spread (``-1``): short ``Y``, long ``beta_t * X`` when ``z_t > entry_z``.
-    - Exit to flat (``0``) when ``|z_t| < exit_z`` (or stop-loss ``|z_t| > stop_z``).
+    - Long spread (``+1``): long ``Y``, short ``beta_t * X`` when ``z_t < -entry_z``
+      (and ``|z_t| < stop_z`` if ``stop_z`` is set).
+    - Short spread (``-1``): short ``Y``, long ``beta_t * X`` when ``z_t > entry_z``
+      (and ``|z_t| < stop_z`` if ``stop_z`` is set).
+    - Exit to flat (``0``) when ``|z_t| <= exit_z``, on zero crossing, or on
+      stop-loss ``|z_t| >= stop_z``. After a stop-loss exit, re-entry stays blocked
+      in a cooldown state until ``|z_t| <= exit_z`` or the spread crosses zero.
 
     Holdings are scaled to unit gross capital ``|h_y * y_t| + |h_x * x_t| = |signal_t|``
-    and earn return strictly over the subsequent bar ``t -> t + 1``.
+    (note: this is beta/spread-neutral rather than strictly dollar-neutral whenever
+    ``alpha_t != 0`` or the spread residual is nonzero) and earn return strictly
+    over the subsequent bar ``t -> t + 1``.
     """
     x_arr = np.asarray(x, dtype=np.float64)
     y_arr = np.asarray(y, dtype=np.float64)
@@ -358,19 +376,32 @@ def backtest_pair_strategy(
     h_x = np.zeros(n, dtype=np.float64)
 
     pos = 0.0
+    stopped_side = 0.0
     n_trades = 0
     for t in range(warmup, n):
         z = z_arr[t]
         prev_pos = pos
+
+        if stopped_side != 0.0:
+            if (
+                abs(z) <= exit_z
+                or (stopped_side == 1.0 and z >= 0.0)
+                or (stopped_side == -1.0 and z <= 0.0)
+            ):
+                stopped_side = 0.0
+
         if pos == 0.0:
-            if z < -entry_z:
-                pos = 1.0
-            elif z > entry_z:
-                pos = -1.0
+            within_stop = stop_z is None or abs(z) < stop_z
+            if stopped_side == 0.0 and within_stop:
+                if z < -entry_z:
+                    pos = 1.0
+                elif z > entry_z:
+                    pos = -1.0
         else:
             if abs(z) <= exit_z or (pos == 1.0 and z >= 0.0) or (pos == -1.0 and z <= 0.0):
                 pos = 0.0
             elif stop_z is not None and abs(z) >= stop_z:
+                stopped_side = pos
                 pos = 0.0
 
         if pos != prev_pos:

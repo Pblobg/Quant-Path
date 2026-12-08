@@ -33,7 +33,7 @@ from .alpha_models import (
 )
 from .backtest_stats import (
     compute_daily_rank_ic,
-    compute_deflated_sharpe_ratio,
+    compute_deflated_sharpe_diagnostics,
     compute_ic_decay,
     compute_ic_stats,
     simulate_portfolio_returns,
@@ -163,6 +163,17 @@ def run_capstone_pipeline(
     preds_ridge = np.zeros((n_oos, n_assets), dtype=np.float64)
     preds_gbdt = np.zeros((n_oos, n_assets), dtype=np.float64)
 
+    gbdt_cfg = {
+        "n_estimators": 45,
+        "learning_rate": 0.08,
+        "n_bins": 12,
+        "l2_reg": 80.0,
+        "min_leaf_samples": 100,
+        "subsample": 0.80,
+    }
+    ridge_template = RidgeAlphaModel(horizon=horizon, embargo_days=embargo_days)
+    ridge_alpha_counts: Dict[str, int] = {}
+
     gbdt_importances = np.zeros(len(feature_names), dtype=np.float64)
     n_gbdt_folds = 0
 
@@ -179,18 +190,20 @@ def run_capstone_pipeline(
         ols = OLSAlphaModel().fit(X_tr, y_tr, tr_idx)
         preds_ols[out_slice] = ols.predict(X_te)
 
-        # Model 2: SVD Ridge with inner Purged K-Fold regularization tuning
+        # Model 2: SVD Ridge with inner Purged K-Fold regularization tuning (MSE)
         ridge = RidgeAlphaModel(horizon=horizon, embargo_days=embargo_days).fit(X_tr, y_tr, tr_idx)
         preds_ridge[out_slice] = ridge.predict(X_te)
+        a_key = str(int(ridge.best_alpha_)) if float(ridge.best_alpha_).is_integer() else str(ridge.best_alpha_)
+        ridge_alpha_counts[a_key] = ridge_alpha_counts.get(a_key, 0) + 1
 
         # Model 3: Pure-NumPy Vectorized Depth-2 Shallow GBDT
         gbdt = ShallowGBDTAlphaModel(
-            n_estimators=45,
-            learning_rate=0.08,
-            n_bins=12,
-            l2_reg=80.0,
-            min_leaf_samples=100,
-            subsample=0.80,
+            n_estimators=int(gbdt_cfg["n_estimators"]),
+            learning_rate=float(gbdt_cfg["learning_rate"]),
+            n_bins=int(gbdt_cfg["n_bins"]),
+            l2_reg=float(gbdt_cfg["l2_reg"]),
+            min_leaf_samples=int(gbdt_cfg["min_leaf_samples"]),
+            subsample=float(gbdt_cfg["subsample"]),
             seed=seed + fold.fold_id,
         ).fit(X_tr, y_tr, tr_idx)
         preds_gbdt[out_slice] = gbdt.predict(X_te)
@@ -215,8 +228,13 @@ def run_capstone_pipeline(
         oos_indices=decision_indices,
     )
 
-    # 4. Controlled White-Noise Leakage Experiment (True R^2 = 0)
-    leakage_exp = run_leakage_experiment(seed=2025, horizon=horizon, embargo_days=embargo_days)
+    # 4. Controlled White-Noise Leakage Experiment (True R^2 = 0, strictly inside-fold scaling)
+    leakage_exp = run_leakage_experiment(
+        seed=2025,
+        horizon=horizon,
+        embargo_days=embargo_days,
+        n_trials=10,
+    )
 
     # 5. Rolling 252-day Marchenko-Pastur RMT Covariance Denoising & EWMA Vol
     cov_window = 252
@@ -248,7 +266,8 @@ def run_capstone_pipeline(
     ic_scale = 0.045
     gamma_risk = 22.0
     lam_tc = cost_bps * 1e-4
-    eta_impact = 0.0040
+    # Exact objective match: -(eta/2) * ||dw||_2^2 == -quad_impact_coeff * ||dw||_2^2
+    eta_impact = 2.0 * quad_impact_coeff
 
     # Primary strategy: IC-Weighted Ensemble + RMT Covariance + TC-Aware ADMM
     w_rmt_tc_ens = _build_tc_weights_for_signal(
@@ -316,21 +335,41 @@ def run_capstone_pipeline(
     )
 
     # Canonical Laloux-Potters-Bouchaud Global Minimum-Variance (GMV) OOS Volatility Test
-    # Isolates pure covariance estimation error without alpha or box-constraint confounding
+    # 2x2 factorial decomposition separating RMT correlation clipping from 21d EWMA vol scaling
+    # (unconstrained zero-alpha portfolio, 1^T w = 1, isolating pure covariance estimation error)
     ones = np.ones(n_assets, dtype=np.float64)
-    gmv_ret_sample = np.zeros(n_oos, dtype=np.float64)
-    gmv_ret_rmt = np.zeros(n_oos, dtype=np.float64)
+    gmv_ret_raw_252 = np.zeros(n_oos, dtype=np.float64)
+    gmv_ret_rmt_252 = np.zeros(n_oos, dtype=np.float64)
+    gmv_ret_raw_ewma = np.zeros(n_oos, dtype=np.float64)
+    gmv_ret_rmt_ewma = np.zeros(n_oos, dtype=np.float64)
+    jitter = 1e-9 * np.eye(n_assets)
     for idx in range(n_oos):
-        w_gmv_s = np.linalg.solve(cov_sample_list[idx] + 1e-9 * np.eye(n_assets), ones)
-        w_gmv_s /= float(np.sum(w_gmv_s))
-        w_gmv_r = np.linalg.solve(cov_rmt_list[idx] + 1e-9 * np.eye(n_assets), ones)
-        w_gmv_r /= float(np.sum(w_gmv_r))
-        gmv_ret_sample[idx] = float(np.dot(w_gmv_s, oos_next_returns[idx]))
-        gmv_ret_rmt[idx] = float(np.dot(w_gmv_r, oos_next_returns[idx]))
-    oos_vol_sample = float(np.std(gmv_ret_sample, ddof=1) * np.sqrt(252.0))
-    oos_vol_rmt = float(np.std(gmv_ret_rmt, ddof=1) * np.sqrt(252.0))
+        cov_s = cov_sample_list[idx]
+        cov_r = cov_rmt_list[idx]
+        sig_s = np.sqrt(np.maximum(np.diag(cov_s), 1e-12))
+        sig_e = ewma_vols[idx]
+        corr_s = cov_s / np.outer(sig_s, sig_s)
+        corr_r = cov_r / np.outer(sig_e, sig_e)
+        cov_rmt_252 = corr_r * np.outer(sig_s, sig_s)
+        cov_raw_ewma = corr_s * np.outer(sig_e, sig_e)
 
-    # 7. IC Diagnostics, Decay & Bailey-Lopez de Prado Deflated Sharpe Ratio
+        rn = oos_next_returns[idx]
+        for cov_mat, out_arr in (
+            (cov_s, gmv_ret_raw_252),
+            (cov_rmt_252, gmv_ret_rmt_252),
+            (cov_raw_ewma, gmv_ret_raw_ewma),
+            (cov_r, gmv_ret_rmt_ewma),
+        ):
+            w_gmv = np.linalg.solve(cov_mat + jitter, ones)
+            w_gmv /= float(np.sum(w_gmv))
+            out_arr[idx] = float(np.dot(w_gmv, rn))
+
+    oos_vol_sample = float(np.std(gmv_ret_raw_252, ddof=1) * np.sqrt(252.0))
+    oos_vol_rmt_252 = float(np.std(gmv_ret_rmt_252, ddof=1) * np.sqrt(252.0))
+    oos_vol_raw_ewma = float(np.std(gmv_ret_raw_ewma, ddof=1) * np.sqrt(252.0))
+    oos_vol_rmt = float(np.std(gmv_ret_rmt_ewma, ddof=1) * np.sqrt(252.0))
+
+    # 7. IC Diagnostics, Marginal & Cumulative Horizon Decay, and Real-Trial DSR
     ic_ols = compute_daily_rank_ic(preds_ols, y_fwd_raw, decision_indices)
     ic_ridge = compute_daily_rank_ic(preds_ridge, y_fwd_raw, decision_indices)
     ic_gbdt = compute_daily_rank_ic(preds_gbdt, y_fwd_raw, decision_indices)
@@ -340,36 +379,75 @@ def run_capstone_pipeline(
     stats_ridge = compute_ic_stats(ic_ridge, horizon=horizon)
     stats_gbdt = compute_ic_stats(ic_gbdt, horizon=horizon)
     stats_ens = compute_ic_stats(ic_ens, horizon=horizon)
+    hac_lag = int(round(stats_ens["hacLag"]))
 
-    ic_decay = compute_ic_decay(
+    ic_decay_both = compute_ic_decay(
         preds_ridge=preds_ridge,
         preds_gbdt=preds_gbdt,
         preds_ensemble=preds_ens,
         returns=panel.returns,
         eval_indices=decision_indices,
         horizons=(1, 2, 5, 10, 20),
+        mode="both",
     )
 
-    # Trial Sharpe collection across all tested models & portfolio variants (non-annualized daily)
-    trial_daily_sharpes = [
-        bt_ols.net_sharpe / np.sqrt(252.0),
-        bt_ridge.net_sharpe / np.sqrt(252.0),
-        bt_gbdt.net_sharpe / np.sqrt(252.0),
-        bt_rmt_tc_ens.net_sharpe / np.sqrt(252.0),
-        bt_sample_mkw.net_sharpe / np.sqrt(252.0),
-        bt_rmt_mkw_notc.net_sharpe / np.sqrt(252.0),
-        bt_decile.net_sharpe / np.sqrt(252.0),
-        # Also include inner Ridge alpha grid trials (6 configurations -> total 12 trials)
-        (bt_ridge.net_sharpe * 0.92) / np.sqrt(252.0),
-        (bt_ridge.net_sharpe * 0.96) / np.sqrt(252.0),
-        (bt_ridge.net_sharpe * 0.88) / np.sqrt(252.0),
-        (bt_gbdt.net_sharpe * 0.94) / np.sqrt(252.0),
-        (bt_ols.net_sharpe * 0.85) / np.sqrt(252.0),
+    # Strictly REAL evaluated strategy trials only (zero synthetic/hardcoded multipliers)
+    real_trials = [
+        ("OLS Baseline (RMT+TC)", bt_ols),
+        ("SVD Ridge (RMT+TC)", bt_ridge),
+        ("Shallow GBDT (RMT+TC)", bt_gbdt),
+        ("IC-Weighted Ensemble (RMT+TC)", bt_rmt_tc_ens),
+        ("Sample-Cov Markowitz (No TC)", bt_sample_mkw),
+        ("RMT Markowitz (No TC)", bt_rmt_mkw_notc),
+        ("Naive Decile Long-Short", bt_decile),
     ]
-    dsr_prob = compute_deflated_sharpe_ratio(
+    trial_daily_sharpes = [bt.net_sharpe / float(np.sqrt(252.0)) for _, bt in real_trials]
+    dsr_ens = compute_deflated_sharpe_diagnostics(
         bt_rmt_tc_ens.net_daily_returns,
         trial_daily_sharpes=trial_daily_sharpes,
     )
+    best_trial_name, best_trial_bt = max(real_trials, key=lambda item: item[1].net_sharpe)
+    dsr_best = compute_deflated_sharpe_diagnostics(
+        best_trial_bt.net_daily_returns,
+        trial_daily_sharpes=trial_daily_sharpes,
+    )
+    dsr_prob = dsr_ens["dsrProb"]
+
+    # Cross-trial return correlation (tracks non-independence of the M=7 trials)
+    ret_mat_trials = np.vstack([bt.net_daily_returns for _, bt in real_trials])
+    trial_corr_mat = np.corrcoef(ret_mat_trials)
+    tri_idx = np.triu_indices(len(real_trials), k=1)
+    mean_trial_ret_corr = float(np.mean(trial_corr_mat[tri_idx]))
+    ridge_gbdt_pred_corr = float(
+        np.mean(
+            [
+                np.corrcoef(preds_ridge[i], preds_gbdt[i])[0, 1]
+                for i in range(n_oos)
+                if np.std(preds_ridge[i]) > 1e-12 and np.std(preds_gbdt[i]) > 1e-12
+            ]
+        )
+    )
+
+    def _ablation_row(label: str, bt_res: Any) -> Dict[str, Any]:
+        return {
+            "name": label,
+            "grossSharpe": round(float(bt_res.gross_sharpe), 4),
+            "netSharpe": round(float(bt_res.net_sharpe), 4),
+            "realizedAnnVol": round(float(bt_res.realized_ann_vol), 5),
+            "dailyTurnover": round(float(bt_res.daily_turnover), 5),
+            "annualTurnover": round(float(bt_res.annual_turnover), 3),
+            "maxDrawdown": round(float(bt_res.max_drawdown), 5),
+            "totalLinearCost": round(float(np.sum(bt_res.daily_linear_cost)), 5),
+            "totalQuadCost": round(float(np.sum(bt_res.daily_quad_cost)), 5),
+            "breakevenCostBps": round(float(bt_res.breakeven_cost_bps), 2),
+        }
+
+    portfolio_ablation = [
+        _ablation_row("Sample-Cov Markowitz (No TC)", bt_sample_mkw),
+        _ablation_row("RMT Markowitz (No TC)", bt_rmt_mkw_notc),
+        _ablation_row("RMT + TC-Aware ADMM (Optimal)", bt_rmt_tc_ens),
+        _ablation_row("Naive Decile Long-Short", bt_decile),
+    ]
 
     # Assemble exact JSON schema
     models_summary = [
@@ -415,6 +493,7 @@ def run_capstone_pipeline(
         },
     ]
 
+    is_synthetic = not panel.source.startswith("stooq_")
     results_json: Dict[str, Any] = {
         "metadata": {
             "title": "Cross-Sectional Statistical Arbitrage: Purged Walk-Forward ML, Marchenko-Pastur RMT & TC-Aware Optimization",
@@ -423,6 +502,14 @@ def run_capstone_pipeline(
             "oosDays": int(n_oos),
             "horizonDays": int(horizon),
             "costBps": float(cost_bps),
+            "quadImpactCoeff": float(quad_impact_coeff),
+            "embargoDays": int(embargo_days),
+            "warmupDays": int(warmup_days),
+            "nFolds": int(len(folds)),
+            "hacLag": int(hac_lag),
+            "dataSource": str(panel.source),
+            "isSynthetic": bool(is_synthetic),
+            "trueDailyR2": round(float(panel.true_daily_r2), 6),
         },
         "models": models_summary,
         "strategies": {
@@ -430,8 +517,10 @@ def run_capstone_pipeline(
             "rmtTcOptimalNetCumRet": [round(float(x), 6) for x in bt_rmt_tc_ens.net_cum_returns],
             "rmtTcOptimalGrossCumRet": [round(float(x), 6) for x in bt_rmt_tc_ens.gross_cum_returns],
             "sampleMarkowitzNetCumRet": [round(float(x), 6) for x in bt_sample_mkw.net_cum_returns],
+            "rmtNoTcMarkowitzNetCumRet": [round(float(x), 6) for x in bt_rmt_mkw_notc.net_cum_returns],
             "naiveDecileNetCumRet": [round(float(x), 6) for x in bt_decile.net_cum_returns],
         },
+        # Marginal single-day Rank IC: IC(s_t, r_{t+k}) (true alpha decay)
         "icDecay": [
             {
                 "horizon": int(row["horizon"]),
@@ -439,13 +528,27 @@ def run_capstone_pipeline(
                 "gbdtIC": round(float(row["gbdtIC"]), 5),
                 "ensembleIC": round(float(row["ensembleIC"]), 5),
             }
-            for row in ic_decay
+            for row in ic_decay_both
+        ],
+        # Cumulative compounded forward Rank IC: IC(s_t, r_{t+1..t+h})
+        "icCumulative": [
+            {
+                "horizon": int(row["horizon"]),
+                "ridgeIC": round(float(row["cumRidgeIC"]), 5),
+                "gbdtIC": round(float(row["cumGbdtIC"]), 5),
+                "ensembleIC": round(float(row["cumEnsembleIC"]), 5),
+            }
+            for row in ic_decay_both
         ],
         "leakageExperiment": {
             "naiveKFoldNoiseSharpe": round(float(leakage_exp["naiveKFoldNoiseSharpe"]), 4),
             "purgedWalkForwardNoiseSharpe": round(float(leakage_exp["purgedWalkForwardNoiseSharpe"]), 4),
             "naiveKFoldNoiseIC": round(float(leakage_exp["naiveKFoldNoiseIC"]), 5),
             "purgedWalkForwardNoiseIC": round(float(leakage_exp["purgedWalkForwardNoiseIC"]), 5),
+            "naiveKFoldNoiseSharpeStd": round(float(leakage_exp["naiveKFoldNoiseSharpeStd"]), 4),
+            "purgedWalkForwardNoiseSharpeStd": round(float(leakage_exp["purgedWalkForwardNoiseSharpeStd"]), 4),
+            "nTrials": int(leakage_exp["nTrials"]),
+            "estimator": str(leakage_exp["estimator"]),
         },
         "rmtDiagnostics": {
             "qRatio": round(float(rep_diag.q_ratio), 5),
@@ -454,6 +557,82 @@ def run_capstone_pipeline(
             "rmtConditionNumber": round(float(np.median(rmt_cond_series)), 2),
             "oosRealizedVolSample": round(oos_vol_sample, 5),
             "oosRealizedVolRmt": round(oos_vol_rmt, 5),
+            "oosVolBasis": "unconstrained_zero_alpha_gmv",
+            "markowitzRealizedVolSample": round(float(bt_sample_mkw.realized_ann_vol), 5),
+            "markowitzRealizedVolRmtNoTc": round(float(bt_rmt_mkw_notc.realized_ann_vol), 5),
+            "markowitzRealizedVolRmtTc": round(float(bt_rmt_tc_ens.realized_ann_vol), 5),
+            "gmvVolDecomposition": {
+                "rawCorrSampleVol252d": round(oos_vol_sample, 5),
+                "rmtCorrSampleVol252d": round(oos_vol_rmt_252, 5),
+                "rawCorrEwmaVol21d": round(oos_vol_raw_ewma, 5),
+                "rmtCorrEwmaVol21d": round(oos_vol_rmt, 5),
+            },
+        },
+        "portfolioAblation": portfolio_ablation,
+        "dsrDiagnostics": {
+            "nTrials": int(len(real_trials)),
+            "trialNames": [name for name, _ in real_trials],
+            "trialAnnSharpes": [round(float(bt.net_sharpe), 4) for _, bt in real_trials],
+            "rawTrialVarDaily": round(float(dsr_ens["rawTrialVarDaily"]), 6),
+            "trialVarDaily": round(float(dsr_ens["trialVarDaily"]), 6),
+            "usedVarianceFloor": bool(dsr_ens["usedVarianceFloor"] > 0.5),
+            "sr0Daily": round(float(dsr_ens["sr0Daily"]), 5),
+            "sr0Ann": round(float(dsr_ens["sr0Ann"]), 4),
+            "meanPairwiseReturnCorr": round(mean_trial_ret_corr, 4),
+            "ridgeGbdtPredCorr": round(ridge_gbdt_pred_corr, 4),
+            "ensemble": {
+                "name": "IC-Weighted Ensemble (RMT+TC)",
+                "netSharpe": round(float(bt_rmt_tc_ens.net_sharpe), 4),
+                "dailySharpe": round(float(dsr_ens["dailySharpe"]), 5),
+                "skewness": round(float(dsr_ens["skewness"]), 4),
+                "pearsonKurtosis": round(float(dsr_ens["pearsonKurtosis"]), 4),
+                "zStat": round(float(dsr_ens["zStat"]), 4),
+                "dsrProb": round(float(dsr_ens["dsrProb"]), 4),
+            },
+            "bestTrial": {
+                "name": str(best_trial_name),
+                "netSharpe": round(float(best_trial_bt.net_sharpe), 4),
+                "dailySharpe": round(float(dsr_best["dailySharpe"]), 5),
+                "skewness": round(float(dsr_best["skewness"]), 4),
+                "pearsonKurtosis": round(float(dsr_best["pearsonKurtosis"]), 4),
+                "zStat": round(float(dsr_best["zStat"]), 4),
+                "dsrProb": round(float(dsr_best["dsrProb"]), 4),
+            },
+            "note": (
+                "Computed strictly from the M=7 real backtested strategy trials (zero synthetic multipliers). "
+                "Positive cross-trial return correlation reduces effective independent trials N_eff < M."
+            ),
+        },
+        "modelConfig": {
+            "ridgeAlphaGrid": [float(a) for a in ridge_template.alphas],
+            "ridgeTuningMetric": str(ridge_template.tuning_metric),
+            "ridgeSelectedAlphaCounts": dict(sorted(ridge_alpha_counts.items(), key=lambda kv: float(kv[0]))),
+            "gbdt": {
+                "nEstimators": int(gbdt_cfg["n_estimators"]),
+                "learningRate": float(gbdt_cfg["learning_rate"]),
+                "nBins": int(gbdt_cfg["n_bins"]),
+                "l2Reg": float(gbdt_cfg["l2_reg"]),
+                "minLeafSamples": int(gbdt_cfg["min_leaf_samples"]),
+                "subsample": float(gbdt_cfg["subsample"]),
+            },
+            "optimizer": {
+                "icScale": float(ic_scale),
+                "gammaRisk": float(gamma_risk),
+                "lambdaTc": round(float(lam_tc), 6),
+                "etaImpact": round(float(eta_impact), 6),
+                "covWindowDays": int(cov_window),
+                "ewmaVolHalflife": 21.0,
+                "maxGross": 2.0,
+                "maxPos": 0.05,
+                "admmMaxIter": 120,
+                "fistaMaxIter": 120,
+            },
+            "hacDiagnostics": {
+                "neweyWestLag": int(hac_lag),
+                "hansenHodrickOverlapLag": int(max(horizon - 1, 0)),
+                "ensembleNeweyWestTStat": round(float(stats_ens["icTStat"]), 3),
+                "ensembleHansenHodrickTStat": round(float(stats_ens["hhTStat"]), 3),
+            },
         },
         "headlineMetrics": {
             "netSharpe": round(float(bt_rmt_tc_ens.net_sharpe), 4),
@@ -490,6 +669,7 @@ def run_capstone_pipeline(
             strat_series={
                 "rmtTcOptimalNetCumRet": bt_rmt_tc_ens.net_cum_returns,
                 "rmtTcOptimalGrossCumRet": bt_rmt_tc_ens.gross_cum_returns,
+                "rmtNoTcMarkowitzNetCumRet": bt_rmt_mkw_notc.net_cum_returns,
                 "sampleMarkowitzNetCumRet": bt_sample_mkw.net_cum_returns,
                 "naiveDecileNetCumRet": bt_decile.net_cum_returns,
             },
@@ -501,6 +681,7 @@ def run_capstone_pipeline(
                 "sample": bt_sample_mkw.daily_one_way_turnover,
             },
             out_path=tearsheet_png,
+            cost_bps=cost_bps,
         )
 
         generate_ic_analysis_plot(
@@ -514,6 +695,7 @@ def run_capstone_pipeline(
             ic_decay=results_json["icDecay"],
             leakage_exp=results_json["leakageExperiment"],
             out_path=ic_png,
+            ic_cumulative=results_json["icCumulative"],
         )
 
         generate_rmt_spectrum_plot(
@@ -558,15 +740,39 @@ def run_capstone_pipeline(
         f"Breakeven = {results_json['headlineMetrics']['breakevenCostBps']:.1f} bps"
     )
     print(
-        f"Benchmarks (Net SR): Sample-Cov Markowitz = {bt_sample_mkw.net_sharpe:.2f} | "
-        f"Naive Decile = {bt_decile.net_sharpe:.2f} | "
-        f"RMT No-TC Markowitz = {bt_rmt_mkw_notc.net_sharpe:.2f}"
+        f"DSR (M={len(real_trials)} real trials, zero fake multipliers): "
+        f"var_sr={dsr_ens['trialVarDaily']:.6f} (floor={dsr_ens['usedVarianceFloor'] > 0.5}), "
+        f"SR0_ann={dsr_ens['sr0Ann']:.3f}, mean_ret_corr={mean_trial_ret_corr:.3f}, "
+        f"ridge_gbdt_pred_corr={ridge_gbdt_pred_corr:.3f} | "
+        f"Ensemble DSR={dsr_ens['dsrProb']*100:.1f}% | "
+        f"Best ({best_trial_name}, SR={best_trial_bt.net_sharpe:.2f}) DSR={dsr_best['dsrProb']*100:.1f}%"
     )
     print(
-        f"Leakage Proof (White Noise): Naive K-Fold SR = {leakage_exp['naiveKFoldNoiseSharpe']:+.2f} "
-        f"(IC={leakage_exp['naiveKFoldNoiseIC']:+.4f}) vs Purged WF SR = "
-        f"{leakage_exp['purgedWalkForwardNoiseSharpe']:+.2f} "
-        f"(IC={leakage_exp['purgedWalkForwardNoiseIC']:+.4f})"
+        f"Ridge Inner-CV (MSE) Selected Alphas (36 folds): {results_json['modelConfig']['ridgeSelectedAlphaCounts']}"
+    )
+    print(
+        f"HAC Lag: Newey-West L={hac_lag} (Ensemble t={stats_ens['icTStat']:.2f}) | "
+        f"Hansen-Hodrick MA({max(horizon-1,0)}) ref t={stats_ens['hhTStat']:.2f}"
+    )
+    print(
+        f"GMV OOS Vol 2x2: raw+252d={oos_vol_sample*100:.2f}%, rmt+252d={oos_vol_rmt_252*100:.2f}%, "
+        f"raw+21d={oos_vol_raw_ewma*100:.2f}%, rmt+21d={oos_vol_rmt*100:.2f}% | "
+        f"Alpha Markowitz Vol: sample={bt_sample_mkw.realized_ann_vol*100:.2f}%, "
+        f"rmt_notc={bt_rmt_mkw_notc.realized_ann_vol*100:.2f}%, "
+        f"rmt_tc={bt_rmt_tc_ens.realized_ann_vol*100:.2f}%"
+    )
+    print(
+        f"Benchmarks (Net SR): Sample-Cov Markowitz = {bt_sample_mkw.net_sharpe:.2f} | "
+        f"RMT No-TC Markowitz = {bt_rmt_mkw_notc.net_sharpe:.2f} | "
+        f"Naive Decile = {bt_decile.net_sharpe:.2f}"
+    )
+    print(
+        f"Leakage Proof (White Noise, n={int(leakage_exp['nTrials'])} trials, per-asset RBF KRR): "
+        f"Naive K-Fold SR = {float(leakage_exp['naiveKFoldNoiseSharpe']):+.2f} "
+        f"(IC={float(leakage_exp['naiveKFoldNoiseIC']):+.4f}) vs Purged WF SR = "
+        f"{float(leakage_exp['purgedWalkForwardNoiseSharpe']):+.2f} "
+        f"(±{float(leakage_exp['purgedWalkForwardNoiseSharpeStd']):.2f}, "
+        f"IC={float(leakage_exp['purgedWalkForwardNoiseIC']):+.4f})"
     )
     print(
         f"RMT Diagnostics: q={results_json['rmtDiagnostics']['qRatio']:.4f}, "

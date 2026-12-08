@@ -247,10 +247,11 @@ export function blackScholesCall(
   sigma: number
 ): BsCallResult {
   if (T <= 1e-9 || sigma <= 1e-9) {
-    const intrinsic = Math.max(S - K, 0);
+    const discK = T > 0 ? K * Math.exp(-r * T) : K;
+    const intrinsic = Math.max(S - discK, 0);
     return {
       price: intrinsic,
-      delta: S > K ? 1 : S < K ? 0 : 0.5,
+      delta: S > discK ? 1 : S < discK ? 0 : 0.5,
       gamma: 0,
       vega: 0,
     };

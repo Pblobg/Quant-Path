@@ -20,29 +20,49 @@ import json
 import math
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 import numpy as np
-from scipy.stats import kurtosis
+from scipy.stats import kurtosis, norm, skew, spearmanr
 
 from quantlab.capstone.alpha_models import (
     ICWeightedEnsemble,
     OLSAlphaModel,
     RidgeAlphaModel,
     ShallowGBDTAlphaModel,
+    _mean_cross_sectional_ic,
 )
 from quantlab.capstone.backtest_stats import (
+    EULER_MASCHERONI,
+    compute_deflated_sharpe_diagnostics,
     compute_deflated_sharpe_ratio,
+    compute_ic_decay,
+    compute_ic_stats,
+    compute_max_drawdown,
+    default_newey_west_lag,
+    hansen_hodrick_tstat,
+    newey_west_tstat,
     simulate_portfolio_returns,
 )
-from quantlab.capstone.features import build_features, build_forward_returns
+from quantlab.capstone.features import (
+    build_features,
+    build_forward_returns,
+    cross_sectional_rank_norm,
+)
 from quantlab.capstone.purged_cv import PurgedKFold, PurgedWalkForwardCV, run_leakage_experiment
 from quantlab.capstone.risk_optimizer import (
     project_portfolio_constraints,
     rmt_denoise_covariance,
+    sample_markowitz_weights,
     solve_tc_aware_portfolio,
 )
 from quantlab.capstone.run_capstone import OUTPUT_DIR, WEB_JSON_PATH, run_capstone_pipeline
-from quantlab.capstone.universe import EquityPanel, generate_universe
+from quantlab.capstone.universe import (
+    STOOQ_BASKET,
+    EquityPanel,
+    generate_universe,
+    load_stooq_universe,
+)
 
 
 def _check_all_finite(obj: object) -> bool:
@@ -162,13 +182,15 @@ class TestCapstonePipeline(unittest.TestCase):
 
     def test_04_white_noise_leakage_experiment_proof(self) -> None:
         leak = run_leakage_experiment(seed=2025, horizon=5, embargo_days=5)
-        self.assertGreater(leak["naiveKFoldNoiseSharpe"], 1.5)
+        self.assertEqual(leak["nTrials"], 10)
+        self.assertGreater(float(leak["naiveKFoldNoiseSharpe"]), 1.5)
         self.assertGreater(
-            leak["naiveKFoldNoiseSharpe"] - abs(leak["purgedWalkForwardNoiseSharpe"]),
+            float(leak["naiveKFoldNoiseSharpe"]) - abs(float(leak["purgedWalkForwardNoiseSharpe"])),
             1.5,
         )
-        self.assertLess(abs(leak["purgedWalkForwardNoiseIC"]), 0.04)
-        self.assertGreater(leak["naiveKFoldNoiseIC"], 0.12)
+        self.assertLess(abs(float(leak["purgedWalkForwardNoiseSharpe"])), 1.5)
+        self.assertLess(abs(float(leak["purgedWalkForwardNoiseIC"])), 0.04)
+        self.assertGreater(float(leak["naiveKFoldNoiseIC"]), 0.12)
 
     def test_05_alpha_models_fit_and_predict(self) -> None:
         X, _ = build_features(self.panel)
@@ -280,11 +302,11 @@ class TestCapstonePipeline(unittest.TestCase):
         self.assertTrue(pdf_bytes.startswith(b"%PDF-"))
         self.assertGreater(len(pdf_bytes), 20_000)
 
-        # Validate EXACT JSON schema and zero NaN/Inf/null
+        # Validate backwards-compatible CapstoneResults schema + new diagnostic keys
         data = json.loads(WEB_JSON_PATH.read_text(encoding="utf-8"))
         self.assertTrue(_check_all_finite(data))
 
-        expected_top = {
+        required_top = {
             "metadata",
             "models",
             "strategies",
@@ -293,16 +315,23 @@ class TestCapstonePipeline(unittest.TestCase):
             "rmtDiagnostics",
             "headlineMetrics",
         }
-        self.assertEqual(set(data.keys()), expected_top)
+        self.assertTrue(required_top.issubset(set(data.keys())))
+        self.assertTrue(
+            {"icCumulative", "portfolioAblation", "dsrDiagnostics", "modelConfig"}.issubset(
+                set(data.keys())
+            )
+        )
 
-        self.assertEqual(
-            set(data["metadata"].keys()),
-            {"title", "nAssets", "nDays", "oosDays", "horizonDays", "costBps"},
+        self.assertTrue(
+            {"title", "nAssets", "nDays", "oosDays", "horizonDays", "costBps"}.issubset(
+                set(data["metadata"].keys())
+            )
         )
         self.assertEqual(data["metadata"]["nAssets"], 80)
         self.assertEqual(data["metadata"]["nDays"], 1260)
         self.assertEqual(data["metadata"]["oosDays"], 756)
         self.assertEqual(data["metadata"]["horizonDays"], 5)
+        self.assertEqual(data["metadata"]["hacLag"], 12)
 
         self.assertEqual(len(data["models"]), 4)
         for m in data["models"]:
@@ -321,16 +350,15 @@ class TestCapstonePipeline(unittest.TestCase):
             )
 
         strat = data["strategies"]
-        self.assertEqual(
-            set(strat.keys()),
-            {
-                "dates",
-                "rmtTcOptimalNetCumRet",
-                "rmtTcOptimalGrossCumRet",
-                "sampleMarkowitzNetCumRet",
-                "naiveDecileNetCumRet",
-            },
-        )
+        required_strat = {
+            "dates",
+            "rmtTcOptimalNetCumRet",
+            "rmtTcOptimalGrossCumRet",
+            "sampleMarkowitzNetCumRet",
+            "naiveDecileNetCumRet",
+            "rmtNoTcMarkowitzNetCumRet",
+        }
+        self.assertTrue(required_strat.issubset(set(strat.keys())))
         n_oos = data["metadata"]["oosDays"]
         for k in strat:
             self.assertEqual(len(strat[k]), n_oos)
@@ -338,18 +366,23 @@ class TestCapstonePipeline(unittest.TestCase):
         self.assertEqual([row["horizon"] for row in data["icDecay"]], [1, 2, 5, 10, 20])
         for row in data["icDecay"]:
             self.assertEqual(set(row.keys()), {"horizon", "ridgeIC", "gbdtIC", "ensembleIC"})
+        self.assertEqual([row["horizon"] for row in data["icCumulative"]], [1, 2, 5, 10, 20])
+        for row in data["icCumulative"]:
+            self.assertEqual(set(row.keys()), {"horizon", "ridgeIC", "gbdtIC", "ensembleIC"})
 
-        self.assertEqual(
-            set(data["leakageExperiment"].keys()),
+        self.assertTrue(
             {
                 "naiveKFoldNoiseSharpe",
                 "purgedWalkForwardNoiseSharpe",
                 "naiveKFoldNoiseIC",
                 "purgedWalkForwardNoiseIC",
-            },
+                "nTrials",
+                "estimator",
+            }.issubset(set(data["leakageExperiment"].keys()))
         )
-        self.assertEqual(
-            set(data["rmtDiagnostics"].keys()),
+        self.assertEqual(data["leakageExperiment"]["nTrials"], 10)
+
+        self.assertTrue(
             {
                 "qRatio",
                 "lambdaPlus",
@@ -357,11 +390,34 @@ class TestCapstonePipeline(unittest.TestCase):
                 "rmtConditionNumber",
                 "oosRealizedVolSample",
                 "oosRealizedVolRmt",
+                "oosVolBasis",
+                "gmvVolDecomposition",
+                "markowitzRealizedVolSample",
+                "markowitzRealizedVolRmtNoTc",
+                "markowitzRealizedVolRmtTc",
+            }.issubset(set(data["rmtDiagnostics"].keys()))
+        )
+        self.assertEqual(data["rmtDiagnostics"]["oosVolBasis"], "unconstrained_zero_alpha_gmv")
+        self.assertEqual(
+            set(data["rmtDiagnostics"]["gmvVolDecomposition"].keys()),
+            {
+                "rawCorrSampleVol252d",
+                "rmtCorrSampleVol252d",
+                "rawCorrEwmaVol21d",
+                "rmtCorrEwmaVol21d",
             },
         )
         self.assertLess(
             data["rmtDiagnostics"]["rmtConditionNumber"],
             data["rmtDiagnostics"]["rawConditionNumber"],
+        )
+        self.assertEqual(len(data["portfolioAblation"]), 4)
+        self.assertEqual(data["dsrDiagnostics"]["nTrials"], 7)
+        self.assertEqual(len(data["dsrDiagnostics"]["trialAnnSharpes"]), 7)
+        self.assertAlmostEqual(
+            data["dsrDiagnostics"]["bestTrial"]["netSharpe"],
+            max(data["dsrDiagnostics"]["trialAnnSharpes"]),
+            places=4,
         )
         self.assertEqual(
             set(data["headlineMetrics"].keys()),
@@ -376,6 +432,244 @@ class TestCapstonePipeline(unittest.TestCase):
                 "breakevenCostBps",
             },
         )
+
+    def test_10_dsr_exact_formula_variance_floor_and_no_fake_trials(self) -> None:
+        rng = np.random.default_rng(123)
+        r = rng.normal(0.0007, 0.005, size=250)
+        # Tightly clustered trials: raw variance < 1/T must trigger exact 1/T floor
+        tight_trials = [0.10, 0.101, 0.102, 0.099]
+        diag = compute_deflated_sharpe_diagnostics(r, tight_trials)
+        self.assertEqual(diag["usedVarianceFloor"], 1.0)
+        self.assertAlmostEqual(diag["trialVarDaily"], 1.0 / len(r), places=12)
+
+        # Wide trials: match exact Bailey & Lopez de Prado (2014) formula
+        wide_trials = [0.02, 0.05, 0.09, 0.14, 0.18, 0.21, 0.03]
+        diag_w = compute_deflated_sharpe_diagnostics(r, wide_trials)
+        self.assertEqual(diag_w["usedVarianceFloor"], 0.0)
+        sr_hat = float(np.mean(r) / np.std(r, ddof=1))
+        g3 = float(skew(r, bias=False))
+        g4 = float(kurtosis(r, fisher=False, bias=False))
+        std_sr = float(np.std(wide_trials, ddof=1))
+        n = len(wide_trials)
+        z1 = float(norm.ppf(1.0 - 1.0 / n))
+        z2 = float(norm.ppf(1.0 - 1.0 / (n * np.e)))
+        sr0 = std_sr * ((1.0 - EULER_MASCHERONI) * z1 + EULER_MASCHERONI * z2)
+        denom = float(np.sqrt(1.0 - g3 * sr_hat + ((g4 - 1.0) / 4.0) * sr_hat ** 2))
+        expected = float(norm.cdf((sr_hat - sr0) * np.sqrt(len(r) - 1) / denom))
+        self.assertAlmostEqual(diag_w["dsrProb"], expected, places=12)
+        self.assertAlmostEqual(compute_deflated_sharpe_ratio(r, wide_trials), expected, places=12)
+
+        # Ensure run_capstone.py contains zero legacy synthetic multiplier hacks
+        runner_src = (Path(__file__).resolve().parents[1] / "capstone" / "run_capstone.py").read_text(
+            encoding="utf-8"
+        )
+        for bad_tok in ("* 0.92", "* 0.96", "* 0.88", "* 0.94", "* 0.85"):
+            self.assertNotIn(bad_tok, runner_src)
+
+    def test_11_gbdt_exact_bin_edge_routing_parity(self) -> None:
+        X, _ = build_features(self.panel)
+        y_cs = build_forward_returns(self.panel.returns, horizon=5, cross_section_demean=True)
+        tr = np.arange(65, 320)
+        te = np.arange(330, 380)
+
+        gbdt = ShallowGBDTAlphaModel(
+            n_estimators=20,
+            learning_rate=0.08,
+            n_bins=12,
+            l2_reg=80.0,
+            min_leaf_samples=80,
+            subsample=0.80,
+            seed=42,
+        ).fit(X[tr], y_cs[tr], tr)
+
+        X2_tr = X[tr].reshape(-1, X.shape[-1])
+        X2_te = X[te].reshape(-1, X.shape[-1])
+        qs = np.linspace(0.0, 1.0, gbdt.n_bins + 1)[1:-1]
+        bin_edges = [np.unique(np.quantile(X2_tr[:, k], qs)) for k in range(X.shape[-1])]
+
+        # Verify at least one exact bin-edge collision exists (discrete rank-norm grid)
+        total_edge_hits = sum(
+            int(np.sum(np.isin(X2_te[:, k], bin_edges[k]))) for k in range(X.shape[-1])
+        )
+        self.assertGreater(total_edge_hits, 0)
+
+        # Verify 100% parity between side="left" histogram bin routing and x <= thr
+        bins_te = np.column_stack(
+            [np.searchsorted(bin_edges[k], X2_te[:, k], side="left") for k in range(X.shape[-1])]
+        )
+        for tree in gbdt.trees_:
+            for feat, thr in ((tree.f0, tree.thr0), (tree.f_l, tree.thr_l), (tree.f_r, tree.thr_r)):
+                b_idx = int(np.where(bin_edges[feat] == thr)[0][0])
+                np.testing.assert_array_equal(bins_te[:, feat] <= b_idx, X2_te[:, feat] <= thr)
+
+        # Also test synthetic dataset with heavy duplicate ties right on edges
+        rng = np.random.default_rng(7)
+        vals = np.array([-2.0, -1.0, 0.0, 1.0, 2.0])
+        X_tie = rng.choice(vals, size=(80, 20, 3))
+        y_tie = np.where(X_tie[:, :, 0] <= 0.0, -0.02, 0.02) + rng.normal(0, 0.001, size=(80, 20))
+        m_tie = ShallowGBDTAlphaModel(n_estimators=10, n_bins=5, l2_reg=1.0, min_leaf_samples=20, seed=1)
+        m_tie.fit(X_tie, y_tie)
+        preds_tie = m_tie.predict(X_tie)
+        # Samples with X == 0.0 MUST share the exact negative sign of X < 0.0
+        self.assertLess(float(np.mean(preds_tie[X_tie[:, :, 0] == 0.0])), 0.0)
+        self.assertGreater(float(np.mean(preds_tie[X_tie[:, :, 0] == 1.0])), 0.0)
+
+    def test_12_newey_west_hac_lag_and_hansen_hodrick(self) -> None:
+        self.assertEqual(default_newey_west_lag(horizon=1), 0)
+        self.assertEqual(default_newey_west_lag(horizon=5, n_obs=752), 12)
+
+        # Construct overlapping 5-day sum of i.i.d. shocks (true MA(4) overlap)
+        rng = np.random.default_rng(314)
+        eps = rng.normal(0.015, 0.12, size=800)
+        ma4 = np.convolve(eps, np.ones(5), mode="valid")
+        stats = compute_ic_stats(ma4, horizon=5)
+        self.assertEqual(stats["hacLag"], 12.0)
+
+        t_naive = newey_west_tstat(ma4, max_lag=0)
+        t_short = newey_west_tstat(ma4, max_lag=4)
+        t_nw12 = stats["icTStat"]
+        t_hh = hansen_hodrick_tstat(ma4, overlap_lag=4)
+        self.assertLess(t_nw12, t_short)
+        self.assertLess(t_short, t_naive)
+        # L=12 Bartlett tracks exact MA(4) Hansen-Hodrick much closer than L=4
+        self.assertLess(abs(t_nw12 - t_hh), abs(t_short - t_hh))
+
+    def test_13_tie_breaking_and_constant_prediction_ic(self) -> None:
+        # All-finite row with exact ties must get average ranks (zero index bias)
+        raw = np.array([[0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 1.0, 1.0, 1.0, 1.0]])
+        out = cross_sectional_rank_norm(raw)
+        self.assertEqual(len(np.unique(np.round(out[0, :5], 12))), 1)
+        self.assertEqual(len(np.unique(np.round(out[0, 5:], 12))), 1)
+        self.assertAlmostEqual(float(np.mean(out[0])), 0.0, places=12)
+        self.assertAlmostEqual(float(np.std(out[0])), 1.0, places=12)
+
+        # Constant all-zero predictions MUST yield exact 0.0 Rank IC (not +1.0)
+        y_trend = np.tile(np.arange(40, dtype=np.float64), (10, 1))
+        self.assertEqual(_mean_cross_sectional_ic(np.zeros((10, 40)), y_trend), 0.0)
+        self.assertEqual(_mean_cross_sectional_ic(np.full((10, 40), 3.14), y_trend), 0.0)
+
+        # Tied non-constant rows must match scipy.stats.spearmanr exactly
+        p_tied = np.array([[1.0, 1.0, 2.0, 2.0, 3.0, 4.0, 4.0, 5.0]])
+        y_tied = np.array([[1.0, 3.0, 2.0, 2.0, 5.0, 4.0, 6.0, 7.0]])
+        ref_ic = float(spearmanr(p_tied[0], y_tied[0]).statistic)
+        self.assertAlmostEqual(_mean_cross_sectional_ic(p_tied, y_tied), ref_ic, places=12)
+
+    def test_14_marginal_vs_cumulative_ic_decay(self) -> None:
+        rng = np.random.default_rng(2026)
+        n_days, n_assets = 260, 40
+        ret = rng.normal(0.0, 0.015, size=(n_days, n_assets))
+        # Signal correlates strictly with next-day return r_{t+1} ONLY (zero correlation with r_{t+2..})
+        eval_idx = np.arange(10, 220)
+        sig = 0.6 * ret[eval_idx + 1] + 0.015 * rng.normal(0.0, 1.0, size=(len(eval_idx), n_assets))
+
+        marg = compute_ic_decay(sig, sig, sig, ret, eval_idx, horizons=(1, 2, 5), mode="marginal")
+        cum = compute_ic_decay(sig, sig, sig, ret, eval_idx, horizons=(1, 2, 5), mode="cumulative")
+        both = compute_ic_decay(sig, sig, sig, ret, eval_idx, horizons=(1, 2, 5), mode="both")
+
+        # Lag 1 matches between marginal and cumulative
+        self.assertAlmostEqual(marg[0]["ensembleIC"], cum[0]["ensembleIC"], places=10)
+        self.assertGreater(marg[0]["ensembleIC"], 0.35)
+        # Marginal IC collapses to ~0 at lag 2 and 5, while cumulative remains > 0.15
+        self.assertLess(abs(marg[1]["ensembleIC"]), 0.05)
+        self.assertLess(abs(marg[2]["ensembleIC"]), 0.05)
+        self.assertGreater(cum[2]["ensembleIC"], 0.15)
+        for m_row, c_row, b_row in zip(marg, cum, both):
+            self.assertAlmostEqual(b_row["ensembleIC"], m_row["ensembleIC"], places=12)
+            self.assertAlmostEqual(b_row["cumEnsembleIC"], c_row["ensembleIC"], places=12)
+
+    def test_15_admm_and_fista_tight_convergence(self) -> None:
+        rng = np.random.default_rng(42)
+        win = self.panel.returns[300:552]
+        cov_rmt, cov_smp, _ = rmt_denoise_covariance(win)
+        w_prev = project_portfolio_constraints(rng.normal(0.0, 0.025, size=80), 2.0, 0.05)
+        alpha = rng.normal(0.0, 0.001, size=80)
+
+        # ADMM default (max_iter=120, tol=1e-6) vs high-precision reference
+        w_admm = solve_tc_aware_portfolio(
+            alpha, cov_rmt, w_prev, gamma=22.0, lambda_tc=0.0008, eta=0.0040
+        )
+        w_admm_ref = solve_tc_aware_portfolio(
+            alpha, cov_rmt, w_prev, gamma=22.0, lambda_tc=0.0008, eta=0.0040,
+            max_iter=800, tol=1e-11,
+        )
+        self.assertLess(float(np.sum(np.abs(w_admm - w_admm_ref))), 1e-3)
+
+        # FISTA Sample Markowitz default (max_iter=120) vs high-precision reference
+        w_mkw = sample_markowitz_weights(alpha, cov_smp, gamma=22.0, w_init=w_prev)
+        w_mkw_ref = solve_tc_aware_portfolio(
+            alpha, cov_smp + 1e-9 * np.eye(80), w_prev,
+            gamma=22.0, lambda_tc=0.0, eta=0.0, max_iter=800, tol=1e-11,
+        )
+        self.assertLess(float(np.sum(np.abs(w_mkw - w_mkw_ref))), 1e-2)
+
+    def test_16_ridge_closed_form_mdd_nav_and_stooq_no_bfill(self) -> None:
+        # 1. Closed-form Ridge verification & expanded grid upper bound
+        ridge_def = RidgeAlphaModel()
+        self.assertGreaterEqual(max(ridge_def.alphas), 1_000_000.0)
+        rng = np.random.default_rng(5)
+        X_s = rng.normal(size=(20, 10, 4))
+        y_s = rng.normal(size=(20, 10))
+        a_val = 500.0
+        rm = RidgeAlphaModel(alphas=(a_val,)).fit(X_s, y_s)
+        X2 = X_s.reshape(-1, 4)
+        y2 = y_s.reshape(-1)
+        Xc = X2 - X2.mean(axis=0)
+        yc = y2 - y2.mean()
+        ref_coef = np.linalg.solve(Xc.T @ Xc + a_val * np.eye(4), Xc.T @ yc)
+        np.testing.assert_allclose(rm.coef_, ref_coef, atol=1e-12)
+
+        # 2. Max drawdown anchors at initial NAV = 1.0 (captures day-0 loss)
+        self.assertAlmostEqual(compute_max_drawdown(np.array([-0.10, 0.0, 0.05])), -0.10, places=12)
+
+        # 3. Stooq basket ticker fixes ("schw", "fdx", no "sch")
+        all_syms = {s for syms in STOOQ_BASKET.values() for s in syms}
+        self.assertIn("schw", all_syms)
+        self.assertNotIn("sch", all_syms)
+        self.assertIn("fdx", all_syms)
+
+        # 4. load_stooq_universe must NOT backfill future OHL/Volume onto row 0
+        csv_lines = ["Date,Open,High,Low,Close,Volume"]
+        dates_str = [f"2024-01-{d:02d}" for d in range(1, 11)]
+        # Row 0 has valid Close=100.0 but missing O/H/L/Volume; row 1 spikes to 999.0 / 999999
+        csv_lines.append(f"{dates_str[0]},,,,100.0,")
+        csv_lines.append(f"{dates_str[1]},999.0,999.0,999.0,101.0,999999")
+        for i in range(2, 10):
+            c = 100.0 + i
+            csv_lines.append(f"{dates_str[i]},{c},{c+1},{c-1},{c},50000")
+        csv_bytes = "\n".join(csv_lines).encode("utf-8")
+
+        class _FakeResp:
+            headers = {"Content-Length": str(len(csv_bytes))}
+            def __init__(self, url: str) -> None:
+                self._url = url
+                self._pos = 0
+            def geturl(self) -> str:
+                return self._url
+            def read(self, n: int = -1) -> bytes:
+                if self._pos >= len(csv_bytes):
+                    return b""
+                chunk = csv_bytes[self._pos:] if n < 0 else csv_bytes[self._pos:self._pos + n]
+                self._pos += len(chunk)
+                return chunk
+            def __enter__(self) -> "_FakeResp":
+                return self
+            def __exit__(self, *args: object) -> None:
+                return None
+
+        class _FakeOpener:
+            def open(self, req: object, timeout: float = 4.0) -> _FakeResp:
+                return _FakeResp(getattr(req, "full_url", "https://stooq.com/q/d/l/?s=aapl.us&i=d"))
+
+        with patch("quantlab.capstone.universe.build_safe_stooq_opener", return_value=_FakeOpener()):
+            panel_stooq = load_stooq_universe(n_days=10, min_assets=5)
+
+        self.assertTrue(panel_stooq.source.startswith("stooq_real_equities_"))
+        # Row 0 O/H/L MUST equal contemporaneous Close (100.0), NOT future row 1's 999.0!
+        np.testing.assert_allclose(panel_stooq.open_price[0], 100.0)
+        np.testing.assert_allclose(panel_stooq.high[0], 100.0)
+        np.testing.assert_allclose(panel_stooq.low[0], 100.0)
+        # Row 0 Volume MUST equal 1.0 fallback, NOT future row 1's 999999!
+        np.testing.assert_allclose(panel_stooq.volume[0], 1.0)
 
 
 if __name__ == "__main__":

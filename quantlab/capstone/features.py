@@ -49,7 +49,7 @@ def cross_sectional_rank_norm(
         if np.any(non_const):
             idx_rows = np.where(all_finite)[0][non_const]
             vals = sub[non_const]
-            ranks = np.argsort(np.argsort(vals, axis=1), axis=1).astype(np.float64) + 1.0
+            ranks = rankdata(vals, method="average", axis=1).astype(np.float64)
             u = np.clip((ranks - 0.5) / float(n_assets), 1e-4, 1.0 - 1e-4)
             z = np.clip(norm.ppf(u), -clip_z, clip_z)
             mu = np.mean(z, axis=1, keepdims=True)

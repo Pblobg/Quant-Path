@@ -22,19 +22,23 @@ function almgrenChrissMetrics(params: {
   let tempImpactDollar: number;
   let varDollar: number;
 
-  if (kT < 1e-3) {
-    // Smooth TWAP limit as kappa -> 0
-    tempImpactDollar = (etaScaled * X * X) / T;
-    varDollar = (sigDollar * sigDollar * X * X * T) / 3;
+  if (kT < 1e-2) {
+    // High-order Taylor expansion around TWAP limit u = kappa * T -> 0 (avoids 0/0 cancellation)
+    const u2 = kT * kT;
+    const u4 = u2 * u2;
+    const u6 = u4 * u2;
+    tempImpactDollar = ((etaScaled * X * X) / T) * (1 + u4 / 45 - (4 * u6) / 945);
+    varDollar = ((sigDollar * sigDollar * X * X * T) / 3) * (1 - (2 * u2) / 15 + (2 * u4) / 105);
   } else {
-    const sinhKT = Math.sinh(kT);
-    const coshKT = Math.cosh(kT);
-    const sinh2 = sinhKT * sinhKT;
-    // Exact continuous-time integrals of v(t)^2 and x(t)^2
-    tempImpactDollar =
-      etaScaled * X * X * ((kappa / 2) * ((sinhKT * coshKT + kT) / sinh2));
-    varDollar =
-      sigDollar * sigDollar * X * X * ((sinhKT * coshKT - kT) / (2 * kappa * sinh2));
+    // Overflow-safe exponential identity valid for arbitrarily large kappa * T
+    const e2 = Math.exp(-2 * kT);
+    const oneMinusE2 = -Math.expm1(-2 * kT);
+    const denom = oneMinusE2 * oneMinusE2;
+    const halfOneMinusE4 = 0.5 * oneMinusE2 * (1 + e2);
+    const tempFactor = (halfOneMinusE4 + 2 * kT * e2) / denom;
+    const varFactor = Math.max(0, halfOneMinusE4 - 2 * kT * e2) / denom;
+    tempImpactDollar = etaScaled * X * X * kappa * tempFactor;
+    varDollar = (sigDollar * sigDollar * X * X * varFactor) / kappa;
   }
 
   const permImpactDollar = 0.5 * gammaScaled * X * X;
@@ -74,26 +78,42 @@ export function AlmgrenChrissSim() {
     const twapNorm: number[] = [];
     const rateNorm: number[] = [];
 
+    const denomTraj = kT >= 1e-2 ? -Math.expm1(-2 * kT) : 1;
     for (let i = 0; i <= nPts; i++) {
       const t = (i / nPts) * horizonT;
-      twapNorm.push(1 - t / horizonT);
-      if (kT < 1e-3) {
-        invNorm.push(1 - t / horizonT);
-        rateNorm.push(1); // relative to TWAP rate X/T
+      const frac = 1 - t / horizonT;
+      twapNorm.push(frac);
+      if (i === nPts) {
+        invNorm.push(0);
+        if (kT < 1e-2) {
+          rateNorm.push(1 - (kT * kT) / 6);
+        } else {
+          rateNorm.push((2 * kT * Math.exp(-kT)) / denomTraj);
+        }
+      } else if (kT < 1e-2) {
+        const u2 = kT * kT;
+        invNorm.push(frac * (1 - (u2 / 6) * (1 - frac * frac)));
+        rateNorm.push(1 + (u2 / 6) * (3 * frac * frac - 1)); // relative to TWAP rate X/T
       } else {
-        const sinhKT = Math.sinh(kT);
-        invNorm.push(Math.sinh(active.kappa * (horizonT - t)) / sinhKT);
-        rateNorm.push((kT * Math.cosh(active.kappa * (horizonT - t))) / sinhKT);
+        // Overflow-safe: sinh(k(T-t))/sinh(kT) = exp(-kt) * (1 - exp(-2k(T-t))) / (1 - exp(-2kT))
+        const expMinusKt = Math.exp(-active.kappa * t);
+        const rem = horizonT - t;
+        const oneMinusExpRem = -Math.expm1(-2 * active.kappa * rem);
+        const onePlusExpRem = 1 + Math.exp(-2 * active.kappa * rem);
+        invNorm.push((expMinusKt * oneMinusExpRem) / denomTraj);
+        rateNorm.push((kT * expMinusKt * onePlusExpRem) / denomTraj);
       }
     }
 
-    // Half-life: time until x(t) = 0.5 X
-    let halfLife = horizonT * 0.5;
-    for (let i = 0; i < invNorm.length; i++) {
-      if (invNorm[i] <= 0.5) {
-        halfLife = (i / nPts) * horizonT;
-        break;
-      }
+    // Exact overflow-safe half-life: time t* where x(t*) = 0.5 X
+    let halfLife: number;
+    if (kT < 1e-2) {
+      halfLife = horizonT * 0.5 * (1 - (kT * kT) / 8);
+    } else {
+      const e2 = Math.exp(-2 * kT);
+      const qHalf = 0.25 * -Math.expm1(-2 * kT);
+      const ratio = qHalf + Math.sqrt(qHalf * qHalf + e2);
+      halfLife = Math.max(0, Math.min(horizonT, -Math.log(ratio) / active.kappa));
     }
 
     // Efficient frontier sweep across log10(lambda) in [-8, -3.6]
@@ -156,19 +176,24 @@ export function AlmgrenChrissSim() {
     const pw = W - pad.l - pad.r;
     const ph = H - pad.t - pad.b;
 
-    const xMin = 0;
-    const xMax = Math.max(sim.twap.stdISBps * 1.12, 10);
-    const yMin = Math.max(0, sim.twap.expectedISBps * 0.8);
-    const yMax = Math.max(
-      sim.active.expectedISBps * 1.25,
-      sim.frontier[sim.frontier.length - 1].expBps * 1.05,
-      yMin + 5
+    const finiteFrontier = sim.frontier.filter(
+      (p) => Number.isFinite(p.expBps) && Number.isFinite(p.stdBps)
     );
+    const finiteStdMax = finiteFrontier.reduce((m, p) => Math.max(m, p.stdBps), 0);
+    const finiteExpMax = finiteFrontier.reduce((m, p) => Math.max(m, p.expBps), 0);
+    const twapStd = Number.isFinite(sim.twap.stdISBps) ? sim.twap.stdISBps : 0;
+    const twapExp = Number.isFinite(sim.twap.expectedISBps) ? sim.twap.expectedISBps : 0;
+    const activeExp = Number.isFinite(sim.active.expectedISBps) ? sim.active.expectedISBps : 0;
 
-    const xScale = (s: number) => pad.l + ((s - xMin) / (xMax - xMin)) * pw;
+    const xMin = 0;
+    const xMax = Math.max(twapStd * 1.12, finiteStdMax * 1.05, 10);
+    const yMin = Math.max(0, twapExp * 0.8);
+    const yMax = Math.max(activeExp * 1.25, finiteExpMax * 1.05, yMin + 5);
+
+    const xScale = (s: number) => pad.l + ((s - xMin) / Math.max(xMax - xMin, 1e-6)) * pw;
     const yScale = (e: number) => pad.t + ((yMax - e) / Math.max(yMax - yMin, 1)) * ph;
 
-    const poly = sim.frontier
+    const poly = finiteFrontier
       .filter((p) => p.expBps <= yMax)
       .map((p) => `${xScale(p.stdBps).toFixed(1)},${yScale(p.expBps).toFixed(1)}`)
       .join(' ');

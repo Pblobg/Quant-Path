@@ -94,16 +94,23 @@ def rmt_clip_correlation(
     eigvals = eigvals[order]
     eigvecs = eigvecs[:, order]
 
-    eff_sigma2 = 1.0 if sigma2 is None else float(sigma2)
+    base_sigma2 = 1.0 if sigma2 is None else float(sigma2)
+    eff_sigma2 = base_sigma2
     if fit_sigma2:
-        # Self-consistent noise variance accounting for variance carried by signal modes
+        # Self-consistent noise variance estimated as the mean of the (N - K) bulk modes,
+        # avoiding the downward N / (N - K) bias of subtracting full signal eigenvalues from N.
         for _ in range(10):
             _, lam_plus_iter = marchenko_pastur_bounds(q=q, sigma2=eff_sigma2)
             signal_mask = eigvals > lam_plus_iter
-            if not np.any(signal_mask):
-                eff_sigma2 = 1.0
+            n_sig = int(np.sum(signal_mask))
+            if n_sig == 0:
+                eff_sigma2 = base_sigma2
                 break
-            new_sigma2 = max(1.0 - float(np.sum(eigvals[signal_mask])) / n_assets, 1e-4)
+            if n_sig >= n_assets:
+                eff_sigma2 = 1e-4
+                break
+            residual_trace = float(np.sum(eigvals[~signal_mask]))
+            new_sigma2 = max(residual_trace / float(n_assets - n_sig), 1e-4)
             if abs(new_sigma2 - eff_sigma2) < 1e-8:
                 eff_sigma2 = new_sigma2
                 break
@@ -217,24 +224,40 @@ def minimum_variance_weights(
     long_only: bool = False,
 ) -> np.ndarray:
     """Solve for the Global Minimum Variance (GMV) portfolio weights."""
-    Sigma = 0.5 * (np.asarray(cov, dtype=np.float64) + np.asarray(cov, dtype=np.float64).T)
+    cov_arr = np.asarray(cov, dtype=np.float64)
+    if cov_arr.ndim != 2 or cov_arr.shape[0] != cov_arr.shape[1] or cov_arr.shape[0] < 1:
+        raise ValueError("`cov` must be a non-empty square 2D array.")
+    Sigma = 0.5 * (cov_arr + cov_arr.T)
     n = Sigma.shape[0]
     ones = np.ones(n, dtype=np.float64)
+    if n == 1:
+        return ones.copy()
 
     if not long_only:
         try:
             inv_ones = np.linalg.solve(Sigma, ones)
         except np.linalg.LinAlgError:
             inv_ones = np.linalg.pinv(Sigma) @ ones
-        return inv_ones / float(np.dot(ones, inv_ones))
+        denom = float(np.dot(ones, inv_ones))
+        if not np.isfinite(denom) or abs(denom) <= 1e-18:
+            raise ValueError("Covariance matrix does not admit a finite unconstrained GMV portfolio.")
+        return inv_ones / denom
+
+    # Rescale covariance to O(1) mean diagonal variance for scale-invariant SLSQP tolerances
+    scale = float(np.trace(Sigma) / n)
+    if scale <= 0.0:
+        scale = float(np.max(np.abs(Sigma)))
+    if scale <= 0.0:
+        return ones / n
+    Sigma_s = Sigma / scale
 
     w0 = ones / n
 
     def obj(w: np.ndarray) -> float:
-        return float(w @ Sigma @ w)
+        return float(w @ Sigma_s @ w)
 
     def grad(w: np.ndarray) -> np.ndarray:
-        return 2.0 * (Sigma @ w)
+        return 2.0 * (Sigma_s @ w)
 
     res = minimize(
         obj,
@@ -245,7 +268,22 @@ def minimum_variance_weights(
         constraints=[{"type": "eq", "fun": lambda w: float(np.sum(w) - 1.0), "jac": lambda w: ones}],
         options={"ftol": 1e-12, "maxiter": 500},
     )
-    return res.x / float(np.sum(res.x))
+    w = np.asarray(res.x, dtype=np.float64)
+    feasible = (
+        np.all(np.isfinite(w))
+        and abs(float(np.sum(w)) - 1.0) <= 1e-6
+        and float(np.min(w)) >= -1e-6
+        and float(np.max(w)) <= 1.0 + 1e-6
+    )
+    if not res.success and not (res.status == 8 and feasible):
+        raise RuntimeError(f"SLSQP failed in minimum_variance_weights: {res.message}")
+    if not feasible:
+        raise RuntimeError(
+            f"SLSQP returned infeasible weights in minimum_variance_weights "
+            f"(sum={float(np.sum(w)):.6f}, min={float(np.min(w)):.3e}, max={float(np.max(w)):.3e})."
+        )
+    w = np.clip(w, 0.0, 1.0)
+    return w / float(np.sum(w))
 
 
 def markowitz_turnover_weights(
@@ -265,33 +303,95 @@ def markowitz_turnover_weights(
     The exact L1 turnover penalty is linearized via ``w - w_prev = u^+ - u^-``.
     """
     mu_arr = np.asarray(mu, dtype=np.float64)
-    Sigma = 0.5 * (np.asarray(cov, dtype=np.float64) + np.asarray(cov, dtype=np.float64).T)
+    cov_arr = np.asarray(cov, dtype=np.float64)
+    if mu_arr.ndim != 1 or mu_arr.size < 1:
+        raise ValueError("`mu` must be a non-empty 1D array.")
     n = mu_arr.size
-    ones = np.ones(n, dtype=np.float64)
-    w_ref = ones / n if w_prev is None else np.asarray(w_prev, dtype=np.float64)
+    if cov_arr.shape != (n, n):
+        raise ValueError(f"`cov` must have shape ({n}, {n}), got {cov_arr.shape}.")
+    if risk_aversion < 0.0:
+        raise ValueError("`risk_aversion` must be non-negative.")
+    if turnover_penalty < 0.0:
+        raise ValueError("`turnover_penalty` must be non-negative.")
+    if max_weight < 0.0:
+        raise ValueError("`max_weight` must be non-negative.")
 
-    w_bounds = [(0.0, max_weight)] * n if long_only else [(-max_weight, max_weight)] * n
+    lb = 0.0 if long_only else -float(max_weight)
+    ub = float(max_weight)
+    if n * ub < 1.0 - 1e-12 or n * lb > 1.0 + 1e-12:
+        raise ValueError(
+            f"Infeasible weight constraints: n={n} assets with bounds [{lb}, {ub}] "
+            f"cannot satisfy sum(w) = 1."
+        )
+
+    Sigma = 0.5 * (cov_arr + cov_arr.T)
+    ones = np.ones(n, dtype=np.float64)
+    if w_prev is None:
+        w_ref = ones / n
+    else:
+        w_ref = np.asarray(w_prev, dtype=np.float64)
+        if w_ref.shape != (n,):
+            raise ValueError(f"`w_prev` must have shape ({n},), got {w_ref.shape}.")
+
+    # Ensure starting point is feasible even if w_prev violates current bounds/budget
+    ref_feasible = (
+        abs(float(np.sum(w_ref)) - 1.0) <= 1e-8
+        and float(np.min(w_ref)) >= lb - 1e-8
+        and float(np.max(w_ref)) <= ub + 1e-8
+    )
+    w0 = np.clip(w_ref, lb, ub) if ref_feasible else ones / n
+
+    # Rescale objective to O(1) so daily and annualized inputs share consistent SLSQP precision
+    cov_scale = abs(float(np.trace(Sigma) / n))
+    if cov_scale <= 0.0:
+        cov_scale = float(np.max(np.abs(Sigma)))
+    obj_scale = max(
+        float(risk_aversion) * cov_scale,
+        float(np.max(np.abs(mu_arr))),
+        float(turnover_penalty),
+        1e-12,
+    )
+    lam_s = float(risk_aversion) / obj_scale
+    mu_s = mu_arr / obj_scale
+    pen_s = float(turnover_penalty) / obj_scale
+
+    w_bounds = [(lb, ub)] * n
 
     if turnover_penalty <= 0.0:
         def obj_plain(w: np.ndarray) -> float:
-            return float(0.5 * risk_aversion * (w @ Sigma @ w) - mu_arr @ w)
+            return float(0.5 * lam_s * (w @ Sigma @ w) - mu_s @ w)
 
         def grad_plain(w: np.ndarray) -> np.ndarray:
-            return risk_aversion * (Sigma @ w) - mu_arr
+            return lam_s * (Sigma @ w) - mu_s
 
         res = minimize(
             obj_plain,
-            w_ref,
+            w0,
             jac=grad_plain,
             method="SLSQP",
             bounds=w_bounds,
             constraints=[{"type": "eq", "fun": lambda w: float(np.sum(w) - 1.0), "jac": lambda w: ones}],
             options={"ftol": 1e-12, "maxiter": 500},
         )
-        return res.x
+        w = np.asarray(res.x, dtype=np.float64)
+        feasible = (
+            np.all(np.isfinite(w))
+            and abs(float(np.sum(w)) - 1.0) <= 1e-6
+            and float(np.min(w)) >= lb - 1e-6
+            and float(np.max(w)) <= ub + 1e-6
+        )
+        if not res.success and not (res.status == 8 and feasible):
+            raise RuntimeError(f"SLSQP failed in markowitz_turnover_weights: {res.message}")
+        if not feasible:
+            raise RuntimeError(
+                f"SLSQP returned infeasible weights in markowitz_turnover_weights "
+                f"(sum={float(np.sum(w)):.6f}, min={float(np.min(w)):.3e}, max={float(np.max(w)):.3e})."
+            )
+        return w
 
     # Epigraph split z = [w, u_plus, u_minus] in R^{3n}
-    z0 = np.concatenate([w_ref, np.zeros(n), np.zeros(n)])
+    diff0 = w0 - w_ref
+    z0 = np.concatenate([w0, np.maximum(diff0, 0.0), np.maximum(-diff0, 0.0)])
     bounds = w_bounds + [(0.0, None)] * (2 * n)
 
     def obj_l1(z: np.ndarray) -> float:
@@ -299,15 +399,15 @@ def markowitz_turnover_weights(
         u_p = z[n : 2 * n]
         u_m = z[2 * n :]
         return float(
-            0.5 * risk_aversion * (w @ Sigma @ w)
-            - mu_arr @ w
-            + turnover_penalty * np.sum(u_p + u_m)
+            0.5 * lam_s * (w @ Sigma @ w)
+            - mu_s @ w
+            + pen_s * np.sum(u_p + u_m)
         )
 
     def grad_l1(z: np.ndarray) -> np.ndarray:
         w = z[:n]
-        gw = risk_aversion * (Sigma @ w) - mu_arr
-        gu = np.full(n, turnover_penalty, dtype=np.float64)
+        gw = lam_s * (Sigma @ w) - mu_s
+        gu = np.full(n, pen_s, dtype=np.float64)
         return np.concatenate([gw, gu, gu])
 
     # Linear equality constraints: sum(w) = 1 and w - u_p + u_m = w_ref
@@ -326,9 +426,26 @@ def markowitz_turnover_weights(
         method="SLSQP",
         bounds=bounds,
         constraints=[{"type": "eq", "fun": lambda z: A_eq @ z - b_eq, "jac": lambda z: A_eq}],
-        options={"ftol": 1e-11, "maxiter": 500},
+        options={"ftol": 1e-12, "maxiter": 500},
     )
-    return res.x[:n]
+    z_opt = np.asarray(res.x, dtype=np.float64)
+    w = z_opt[:n]
+    eq_resid = float(np.max(np.abs(A_eq @ z_opt - b_eq))) if np.all(np.isfinite(z_opt)) else np.inf
+    feasible = (
+        np.all(np.isfinite(z_opt))
+        and eq_resid <= 1e-6
+        and float(np.min(w)) >= lb - 1e-6
+        and float(np.max(w)) <= ub + 1e-6
+        and float(np.min(z_opt[n:])) >= -1e-6
+    )
+    if not res.success and not (res.status == 8 and feasible):
+        raise RuntimeError(f"SLSQP failed in markowitz_turnover_weights (L1): {res.message}")
+    if not feasible:
+        raise RuntimeError(
+            f"SLSQP returned infeasible weights in markowitz_turnover_weights (L1) "
+            f"(eq_resid={eq_resid:.3e}, min={float(np.min(w)):.3e}, max={float(np.max(w)):.3e})."
+        )
+    return w
 
 
 def evaluate_oos_portfolio(

@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from typing import Dict, List, Optional, Sequence, Tuple
 
 import numpy as np
-from scipy.stats import spearmanr
+from scipy.stats import rankdata, spearmanr
 
 from .purged_cv import PurgedKFold
 
@@ -32,15 +32,23 @@ def _zscore_rows(mat: np.ndarray) -> np.ndarray:
 
 
 def _mean_cross_sectional_ic(preds: np.ndarray, targets: np.ndarray) -> float:
-    """Fast vectorized mean daily Spearman Rank IC across rows of shape (T, N)."""
+    """Fast vectorized mean daily Spearman Rank IC across rows of shape (T, N).
+
+    Uses exact average tie-breaking (`scipy.stats.rankdata`) and explicitly
+    guards constant/zero-variance rows so all-zero predictions return 0.0.
+    """
     valid_rows = np.all(np.isfinite(preds), axis=1) & np.all(np.isfinite(targets), axis=1)
     if not np.any(valid_rows):
         return 0.0
     P = preds[valid_rows]
     Y = targets[valid_rows]
-    # Rank each row along axis=1 via double argsort (exact when ties are negligible)
-    rp = np.argsort(np.argsort(P, axis=1), axis=1).astype(np.float64)
-    ry = np.argsort(np.argsort(Y, axis=1), axis=1).astype(np.float64)
+    non_const = (np.ptp(P, axis=1) >= 1e-14) & (np.ptp(Y, axis=1) >= 1e-14)
+    if not np.any(non_const):
+        return 0.0
+    P = P[non_const]
+    Y = Y[non_const]
+    rp = rankdata(P, method="average", axis=1).astype(np.float64)
+    ry = rankdata(Y, method="average", axis=1).astype(np.float64)
     rp -= np.mean(rp, axis=1, keepdims=True)
     ry -= np.mean(ry, axis=1, keepdims=True)
     num = np.sum(rp * ry, axis=1)
@@ -98,15 +106,29 @@ class RidgeAlphaModel:
 
     def __init__(
         self,
-        alphas: Sequence[float] = (10.0, 50.0, 200.0, 1000.0, 5000.0, 20000.0),
+        alphas: Sequence[float] = (
+            100.0,
+            500.0,
+            2000.0,
+            10000.0,
+            20000.0,
+            50000.0,
+            150000.0,
+            500000.0,
+            2000000.0,
+        ),
         horizon: int = 5,
         embargo_days: int = 5,
         n_inner_splits: int = 3,
+        tuning_metric: str = "mse",
     ) -> None:
+        if tuning_metric not in ("mse", "ic"):
+            raise ValueError(f"Unsupported tuning_metric {tuning_metric!r}; expected 'mse' or 'ic'.")
         self.alphas = tuple(float(a) for a in alphas)
         self.horizon = horizon
         self.embargo_days = embargo_days
         self.n_inner_splits = n_inner_splits
+        self.tuning_metric = tuning_metric
         self.best_alpha_: float = self.alphas[len(self.alphas) // 2]
         self.coef_: Optional[np.ndarray] = None
         self.intercept_: float = 0.0
@@ -156,10 +178,20 @@ class RidgeAlphaModel:
 
                 X_val = X_train[val_pos]
                 y_val = y_train[val_pos]
-                for idx, c in enumerate(coefs):
-                    pred_val = np.tensordot(X_val - x_mu, c, axes=([-1], [0])) + y_mu
-                    scores[idx] += _mean_cross_sectional_ic(pred_val, y_val)
-                    counts[idx] += 1.0
+                if self.tuning_metric == "mse":
+                    X_va_f, y_va_f = _flatten_valid(X_val, y_val)
+                    if len(y_va_f) == 0:
+                        continue
+                    X_va_c = X_va_f - x_mu
+                    for idx, c in enumerate(coefs):
+                        err = y_va_f - (X_va_c @ c + y_mu)
+                        scores[idx] -= float(np.mean(err * err))
+                        counts[idx] += 1.0
+                else:
+                    for idx, c in enumerate(coefs):
+                        pred_val = np.tensordot(X_val - x_mu, c, axes=([-1], [0])) + y_mu
+                        scores[idx] += _mean_cross_sectional_ic(pred_val, y_val)
+                        counts[idx] += 1.0
 
             valid_mask = counts > 0
             if np.any(valid_mask):
@@ -304,7 +336,8 @@ class ShallowGBDTAlphaModel:
         for k in range(n_feat):
             edges = np.unique(np.quantile(X2[:, k], qs))
             bin_edges.append(edges)
-            bins[:, k] = np.searchsorted(edges, X2[:, k], side="right")
+            # side="left" enforces exact equivalence: bin <= b_idx  <==>  x <= edges[b_idx]
+            bins[:, k] = np.searchsorted(edges, X2[:, k], side="left")
 
         self.base_score_ = 0.0
         pred = np.zeros(n_samples, dtype=np.float64)
