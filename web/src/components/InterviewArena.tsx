@@ -138,7 +138,7 @@ export function InterviewArena({
           ))}
         </div>
 
-        <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center' }}>
+        <div style={{ position: 'relative', display: 'inline-flex', alignItems: 'center', flex: '1 1 220px', maxWidth: '100%' }}>
           <Search
             size={14}
             color="var(--text-faint)"

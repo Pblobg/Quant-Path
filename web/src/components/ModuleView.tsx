@@ -126,14 +126,14 @@ export function ModuleView({
             <div className="bridge-col-tag">Theoretical / Statistical Physics</div>
             <h3 className="bridge-col-title">{module.physicsBridge.physicsConcept}</h3>
             <div className="bridge-eq">
-              <MathBlock latex={module.physicsBridge.physicsEquationLatex} className="m-0" />
+              <MathBlock latex={module.physicsBridge.physicsEquationLatex} />
             </div>
           </div>
           <div className="bridge-col">
             <div className="bridge-col-tag">Quantitative Finance Analog</div>
             <h3 className="bridge-col-title">{module.physicsBridge.quantConcept}</h3>
             <div className="bridge-eq">
-              <MathBlock latex={module.physicsBridge.quantEquationLatex} className="m-0" />
+              <MathBlock latex={module.physicsBridge.quantEquationLatex} />
             </div>
           </div>
         </div>
@@ -400,13 +400,13 @@ export function ModuleView({
               gap: 10,
             }}
           >
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <Terminal size={16} color="var(--accent-emerald)" />
-              <div>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, minWidth: 0, flex: '1 1 240px' }}>
+              <Terminal size={16} color="var(--accent-emerald)" style={{ flexShrink: 0 }} />
+              <div style={{ minWidth: 0 }}>
                 <div style={{ fontSize: 11, color: 'var(--text-muted)', textTransform: 'uppercase' }} className="mono">
                   Verification Command (Run in Repo Root)
                 </div>
-                <code className="mono" style={{ fontSize: 13, color: 'var(--accent-cyan)' }}>
+                <code className="mono" style={{ fontSize: 13, color: 'var(--accent-cyan)', overflowWrap: 'anywhere' }}>
                   {module.codeLab.verificationCommand}
                 </code>
               </div>

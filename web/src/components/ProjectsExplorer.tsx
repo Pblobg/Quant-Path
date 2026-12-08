@@ -68,7 +68,7 @@ export function ProjectsExplorer({ projects }: ProjectsExplorerProps) {
       <div
         style={{
           display: 'grid',
-          gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))',
+          gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 220px), 1fr))',
           gap: 12,
           marginBottom: 24,
         }}
@@ -84,6 +84,9 @@ export function ProjectsExplorer({ projects }: ProjectsExplorerProps) {
                 setOpenQaIdx(0);
               }}
               style={{
+                minWidth: 0,
+                width: '100%',
+                overflow: 'hidden',
                 textAlign: 'left',
                 padding: '14px 16px',
                 borderRadius: 'var(--radius-md)',
@@ -95,7 +98,7 @@ export function ProjectsExplorer({ projects }: ProjectsExplorerProps) {
                 transition: 'all 0.14s ease',
               }}
             >
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6, marginBottom: 6 }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6, marginBottom: 6 }}>
                 <span className={`badge ${p.badge === 'CV Capstone' ? 'badge-emerald' : 'badge-cyan'}`}>
                   {p.badge}
                 </span>
@@ -108,7 +111,15 @@ export function ProjectsExplorer({ projects }: ProjectsExplorerProps) {
               <div style={{ fontWeight: 600, fontSize: 14, color: 'var(--text-primary)', lineHeight: 1.3 }}>
                 {p.title}
               </div>
-              <div className="mono" style={{ fontSize: 11, color: 'var(--text-muted)', marginTop: 5 }}>
+              <div
+                className="mono"
+                style={{
+                  fontSize: 11,
+                  color: 'var(--text-muted)',
+                  marginTop: 5,
+                  overflowWrap: 'anywhere',
+                }}
+              >
                 {p.repoDir}
               </div>
             </button>
@@ -138,8 +149,8 @@ export function ProjectsExplorer({ projects }: ProjectsExplorerProps) {
           </p>
 
           {/* Skills & Prerequisites */}
-          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(260px, 1fr))', gap: 14, marginBottom: 18 }}>
-            <div style={{ padding: '12px 14px', borderRadius: 'var(--radius-sm)', background: 'var(--bg-surface-subtle)', border: '1px solid var(--border-subtle)' }}>
+          <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 260px), 1fr))', gap: 14, marginBottom: 18 }}>
+            <div style={{ minWidth: 0, padding: '12px 14px', borderRadius: 'var(--radius-sm)', background: 'var(--bg-surface-subtle)', border: '1px solid var(--border-subtle)' }}>
               <div className="metric-label">Physics Prerequisites</div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
                 {active.physicsPrerequisites.map((req, i) => (
@@ -147,7 +158,7 @@ export function ProjectsExplorer({ projects }: ProjectsExplorerProps) {
                 ))}
               </div>
             </div>
-            <div style={{ padding: '12px 14px', borderRadius: 'var(--radius-sm)', background: 'var(--bg-surface-subtle)', border: '1px solid var(--border-subtle)' }}>
+            <div style={{ minWidth: 0, padding: '12px 14px', borderRadius: 'var(--radius-sm)', background: 'var(--bg-surface-subtle)', border: '1px solid var(--border-subtle)' }}>
               <div className="metric-label">Quant Research Skills</div>
               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 6, marginTop: 6 }}>
                 {active.quantSkills.map((sk, i) => (
@@ -171,7 +182,7 @@ export function ProjectsExplorer({ projects }: ProjectsExplorerProps) {
           <div
             style={{
               display: 'grid',
-              gridTemplateColumns: 'repeat(auto-fit, minmax(280px, 1fr))',
+              gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))',
               gap: 12,
               marginTop: 18,
             }}
@@ -183,6 +194,7 @@ export function ProjectsExplorer({ projects }: ProjectsExplorerProps) {
               <div
                 key={item.key}
                 style={{
+                  minWidth: 0,
                   padding: '12px 14px',
                   borderRadius: 'var(--radius-md)',
                   background: 'var(--bg-code)',
