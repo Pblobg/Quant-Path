@@ -202,17 +202,25 @@ export function MlPurgedCvSim() {
     const pw = W - pad.l - pad.r;
     const ph = H - pad.t - pad.b;
 
-    const maxAbs = Math.max(
-      0.35,
-      ...sim.leakyFoldICs.map((v) => Math.abs(v)),
-      ...sim.purgedFoldICs.map((v) => Math.abs(v))
-    );
-    const yMin = -Math.max(0.2, maxAbs * 0.45);
-    const yMax = maxAbs * 1.1;
-    const yScale = (v: number) => pad.t + ((yMax - v) / (yMax - yMin)) * ph;
+    const allIC = [...sim.leakyFoldICs, ...sim.purgedFoldICs, 0];
+    const minIC = Math.min(...allIC);
+    const maxIC = Math.max(...allIC);
+    const yMin = Math.min(-0.2, minIC * 1.15 - 0.03);
+    const yMax = Math.max(0.35, maxIC * 1.15 + 0.03);
+    const yScale = (v: number) => {
+      const clamped = Math.max(yMin, Math.min(yMax, v));
+      return pad.t + ((yMax - clamped) / Math.max(yMax - yMin, 1e-6)) * ph;
+    };
     const xGroup = (f: number) => pad.l + ((f + 0.5) / 5) * pw;
+    const tickStep = yMax - yMin > 1.2 ? 0.4 : 0.2;
+    const firstTick = Math.ceil(yMin / tickStep) * tickStep;
+    const ticks: number[] = [];
+    for (let v = firstTick; v <= yMax + 1e-6; v += tickStep) {
+      ticks.push(Math.abs(v) < 1e-9 ? 0 : Math.round(v * 100) / 100);
+    }
+    if (!ticks.includes(0)) ticks.push(0);
 
-    return { W, H, pad, pw, ph, yMin, yMax, yScale, xGroup };
+    return { W, H, pad, pw, ph, yMin, yMax, yScale, xGroup, ticks };
   }, [sim]);
 
   return (
@@ -315,7 +323,11 @@ export function MlPurgedCvSim() {
         <div className="metric-card">
           <div className="metric-label">Leakage Mirage (ΔSR)</div>
           <div className="metric-value tabular-nums text-amber">
-            +{(sim.leakySharpe - sim.purgedSharpe).toFixed(2)}
+            {(() => {
+              const raw = sim.leakySharpe - sim.purgedSharpe;
+              const diff = Math.abs(raw) < 0.005 ? 0 : raw;
+              return `${diff >= 0 ? '+' : ''}${diff.toFixed(2)}`;
+            })()}
           </div>
           <div className="metric-sub">
             {trueR2 === 0 ? 'Pure noise — true Sharpe is 0.00' : `True R² = ${(trueR2 * 100).toFixed(1)}%`}
@@ -381,8 +393,7 @@ export function MlPurgedCvSim() {
             </div>
           </div>
           <svg viewBox={`0 0 ${icSvg.W} ${icSvg.H}`} className="chart-svg">
-            {[-0.2, 0, 0.2, 0.4, 0.6].map((v) => {
-              if (v < icSvg.yMin - 0.01 || v > icSvg.yMax + 0.01) return null;
+            {icSvg.ticks.map((v) => {
               const y = icSvg.yScale(v);
               return (
                 <g key={v}>

@@ -14,6 +14,7 @@ import ssl
 import urllib.error
 import urllib.parse
 import urllib.request
+import warnings
 
 import pandas as pd
 
@@ -213,11 +214,25 @@ def fetch_stooq_ohlcv(
             if raw_text and "No data" not in raw_text:
                 df = pd.read_csv(io.StringIO(raw_text))
                 if "Date" in df.columns and all(c in df.columns for c in REQUIRED_OHLC_COLUMNS):
+                    df = df.copy()
                     df["Date"] = pd.to_datetime(df["Date"], errors="coerce")
-                    df = df.dropna(subset=["Date", "Close"]).sort_values("Date").set_index("Date")
+                    for col in REQUIRED_OHLC_COLUMNS:
+                        df[col] = pd.to_numeric(df[col], errors="coerce")
+                    if "Volume" in df.columns:
+                        df["Volume"] = pd.to_numeric(df["Volume"], errors="coerce").fillna(0.0)
+                    else:
+                        df["Volume"] = 0.0
+                    df = df.dropna(subset=["Date", *REQUIRED_OHLC_COLUMNS])
+                    df = df[
+                        (df["Close"] > 0.0)
+                        & (df["Open"] > 0.0)
+                        & (df["High"] > 0.0)
+                        & (df["Low"] > 0.0)
+                    ]
+                    df = df.sort_values("Date", kind="mergesort")
+                    df = df.drop_duplicates(subset=["Date"], keep="last")
+                    df = df.set_index("Date")
                     if len(df) >= 20:
-                        if "Volume" not in df.columns:
-                            df["Volume"] = 0
                         return df[["Open", "High", "Low", "Close", "Volume"]].copy(), "stooq"
         except (urllib.error.URLError, TimeoutError, OSError, ValueError):
             pass
@@ -235,9 +250,16 @@ def fetch_panel(
 ) -> tuple[pd.DataFrame, dict[str, str]]:
     """Fetch aligned daily Close prices for a list of symbols.
 
-    Missing intermediate dates across symbols are forward-filled (Pandas 3.0
-    ``.ffill()``) and leading NaNs dropped.
+    Short intermediate holiday gaps across symbols are forward-filled (Pandas 3.0
+    ``.ffill(limit=5)``) without lookahead, and leading/unfilled NaNs are dropped.
+    If a call yields a mix of live Stooq series and ``synthetic_fallback`` series,
+    each synthetic fallback is regenerated to cover the live aligned date index
+    (preventing long trailing flat-filled zero-return runs) and a ``UserWarning``
+    is emitted.
     """
+    if not symbols:
+        return pd.DataFrame(), {}
+
     closes: dict[str, pd.Series] = {}
     sources: dict[str, str] = {}
 
@@ -249,8 +271,46 @@ def fetch_panel(
             seed=seed + idx * 17,
             allow_network=allow_network,
         )
-        closes[sym] = df["Close"]
+        series = pd.to_numeric(df["Close"], errors="coerce")
+        series = series[series > 0.0]
+        series = series[~series.index.duplicated(keep="last")].sort_index()
+        closes[sym] = series
         sources[sym] = src
 
-    panel = pd.DataFrame(closes).sort_index().ffill().dropna()
+    live_syms = [s for s in closes if sources[s] == "stooq"]
+    fallback_syms = [s for s in closes if sources[s] != "stooq"]
+
+    if live_syms and fallback_syms:
+        live_panel = pd.DataFrame({s: closes[s] for s in live_syms}).sort_index().ffill(limit=5).dropna()
+        live_index = live_panel.index
+        warnings.warn(
+            f"fetch_panel mixed live Stooq ({live_syms}) and synthetic fallback ({fallback_syms}); "
+            "re-aligning synthetic fallback series onto the live date index to avoid stale flat-fills.",
+            UserWarning,
+            stacklevel=2,
+        )
+        if len(live_index) == 0:
+            return pd.DataFrame(columns=list(closes.keys())), sources
+        sym_to_idx = {sym: idx for idx, sym in enumerate(symbols)}
+        for sym in fallback_syms:
+            existing = closes[sym]
+            if not live_index.isin(existing.index).all():
+                clean_sym = validate_ticker(sym)
+                regen = simulate_ohlcv_series(
+                    symbol=clean_sym,
+                    n_steps=len(live_index),
+                    seed=seed + sym_to_idx[sym] * 17,
+                )
+                aligned = pd.Series(regen["Close"].to_numpy(), index=live_index, name=sym)
+                closes[sym] = aligned
+            else:
+                closes[sym] = existing.reindex(live_index)
+        panel_cols = {
+            s: (live_panel[s] if s in live_syms else closes[s])
+            for s in closes
+        }
+        panel = pd.DataFrame(panel_cols, index=live_index)
+        return panel, sources
+
+    panel = pd.DataFrame(closes).sort_index().ffill(limit=5).dropna()
     return panel, sources

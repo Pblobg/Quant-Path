@@ -2,9 +2,14 @@
 
 from __future__ import annotations
 
+import contextlib
+import io
 import unittest
+import warnings
+from unittest import mock
 
 import numpy as np
+import pandas as pd
 
 from quantlab.core.cointegration_kalman import (
     adf_test,
@@ -48,6 +53,7 @@ from quantlab.core.stochastic import (
     log_returns,
     stylized_facts_report,
 )
+from quantlab.data import market_fetcher as mf
 from quantlab.data.market_fetcher import fetch_panel, fetch_stooq_ohlcv
 from quantlab.data.synthetic_market import (
     simulate_cointegrated_pair,
@@ -64,6 +70,7 @@ from quantlab.projects.p1_delta_hedging_vol import (
 )
 from quantlab.projects.p2_ou_kalman_stat_arb import (
     exercises as p2_ex,
+    project as p2_project,
     solutions as p2_sol,
 )
 from quantlab.projects.p3_rmt_portfolio import (
@@ -100,6 +107,89 @@ class TestDataAndStylizedFacts(unittest.TestCase):
         panel, sources = fetch_panel(["spy.us", "qqq.us"], allow_network=False, fallback_n_steps=80, seed=42)
         self.assertEqual(panel.shape, (80, 2))
         self.assertEqual(sources["spy.us"], "synthetic_fallback")
+
+    def test_market_fetcher_validation_and_mixed_panel(self) -> None:
+        class _FakeResp:
+            def __init__(self, payload: bytes) -> None:
+                self._buf = io.BytesIO(payload)
+                self.headers: dict[str, str] = {}
+
+            def geturl(self) -> str:
+                return "https://stooq.com/q/d/l/?s=spy.us&i=d"
+
+            def read(self, amt: int = -1) -> bytes:
+                return self._buf.read(amt)
+
+            def __enter__(self) -> _FakeResp:
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+        # Non-numeric Close, non-positive Close, and duplicate Date (keep='last')
+        rows = ["Date,Open,High,Low,Close,Volume"]
+        for day in range(1, 26):
+            close_val: object = 100.0 + day
+            if day == 5:
+                close_val = "BAD"
+            elif day == 6:
+                close_val = -5.0
+            rows.append(f"2024-01-{day:02d},100.0,130.0,99.0,{close_val},1000")
+        # Duplicate entry for 2024-01-10 with updated Close=155.5
+        rows.append("2024-01-10,100.0,160.0,99.0,155.5,2000")
+
+        fake_opener = mock.MagicMock()
+        fake_opener.open.return_value = _FakeResp("\n".join(rows).encode("utf-8"))
+        with mock.patch.object(mf, "build_safe_stooq_opener", return_value=fake_opener):
+            df, src = fetch_stooq_ohlcv("spy.us", allow_network=True)
+        self.assertEqual(src, "stooq")
+        self.assertEqual(len(df), 23)  # 25 - 2 invalid rows; duplicate collapsed
+        self.assertTrue(np.issubdtype(df["Close"].dtype, np.floating))
+        self.assertTrue(df.index.is_unique)
+        self.assertTrue(df.index.is_monotonic_increasing)
+        self.assertTrue((df["Close"] > 0.0).all())
+        self.assertAlmostEqual(float(df.loc[pd.Timestamp("2024-01-10"), "Close"]), 155.5)
+
+        # Mostly corrupted CSV (< 20 valid rows) falls back to synthetic
+        bad_rows = ["Date,Open,High,Low,Close,Volume"] + [
+            f"2024-01-{d:02d},100,101,99,BAD,1000" for d in range(1, 26)
+        ]
+        fake_opener_bad = mock.MagicMock()
+        fake_opener_bad.open.return_value = _FakeResp("\n".join(bad_rows).encode("utf-8"))
+        with mock.patch.object(mf, "build_safe_stooq_opener", return_value=fake_opener_bad):
+            df_fb, src_fb = fetch_stooq_ohlcv("spy.us", allow_network=True, fallback_n_steps=40, seed=7)
+        self.assertEqual(src_fb, "synthetic_fallback")
+        self.assertEqual(len(df_fb), 40)
+
+        # Mixed live Stooq (2020-2026) + holiday gap + synthetic fallback (504 bdays)
+        live_idx = pd.date_range("2020-01-02", "2026-01-02", freq="B")
+        live_spy = pd.DataFrame({"Close": np.linspace(100.0, 200.0, len(live_idx))}, index=live_idx)
+        live_ewu = pd.DataFrame(
+            {"Close": np.linspace(50.0, 80.0, len(live_idx))}, index=live_idx
+        ).drop(live_idx[10])  # 1-day holiday gap
+        synth_qqq, _ = fetch_stooq_ohlcv("qqq.us", allow_network=False, fallback_n_steps=504, seed=59)
+
+        with (
+            mock.patch.object(
+                mf,
+                "fetch_stooq_ohlcv",
+                side_effect=[
+                    (live_spy, "stooq"),
+                    (live_ewu, "stooq"),
+                    (synth_qqq, "synthetic_fallback"),
+                ],
+            ),
+            warnings.catch_warnings(record=True) as caught,
+        ):
+            warnings.simplefilter("always")
+            mixed_panel, mixed_sources = fetch_panel(["spy.us", "ewu.us", "qqq.us"])
+
+        self.assertTrue(any(issubclass(w.category, UserWarning) for w in caught))
+        self.assertEqual(mixed_panel.shape, (len(live_idx), 3))
+        self.assertFalse(mixed_panel.isna().any().any())
+        self.assertEqual(mixed_sources["qqq.us"], "synthetic_fallback")
+        stale_days = int((mixed_panel["qqq.us"].diff().dropna() == 0.0).sum())
+        self.assertEqual(stale_days, 0)
 
     def test_garch_stylized_facts_and_epps(self) -> None:
         sim = simulate_garch_student_t(n_steps=3000, df=5.0, gamma=0.08, seed=42)
@@ -147,6 +237,43 @@ class TestProject1HedgingAndVol(unittest.TestCase):
         self.assertAlmostEqual(g["gamma"], fd_gamma, places=5)
         self.assertAlmostEqual(g["vega"], fd_vega, places=5)
         self.assertAlmostEqual(g["theta"], fd_theta, places=4)
+
+    def test_bs_deterministic_zero_vol_limit(self) -> None:
+        S, T, r, q = 100.0, 1.0, 0.05, 0.02
+        dq, dr = np.exp(-q * T), np.exp(-r * T)
+        for K in (80.0, 100.0, 120.0):
+            c0 = bs_price(S, K, T, r, 0.0, option_type="call", q=q)
+            p0 = bs_price(S, K, T, r, 0.0, option_type="put", q=q)
+            expected_c = max(S * dq - K * dr, 0.0)
+            expected_p = max(K * dr - S * dq, 0.0)
+            self.assertAlmostEqual(c0, expected_c, places=12)
+            self.assertAlmostEqual(p0, expected_p, places=12)
+            self.assertAlmostEqual(c0 - p0, S * dq - K * dr, places=12)
+            self.assertAlmostEqual(c0, bs_price(S, K, T, r, 1e-8, option_type="call", q=q), places=7)
+
+            for opt in ("call", "put"):
+                g0 = bs_greeks(S, K, T, r, 0.0, option_type=opt, q=q)
+                self.assertEqual(g0["gamma"], 0.0)
+                self.assertEqual(g0["vega"], 0.0)
+                # Satisfies deterministic BSM PDE: theta + (r - q)*S*delta - r*V == 0
+                pde_res = g0["theta"] + (r - q) * S * g0["delta"] - r * g0["price"]
+                self.assertAlmostEqual(pde_res, 0.0, places=12)
+
+        # ITM call (S*exp(-qT) = 98.02 > K*exp(-rT) = 95.12 at K=100)
+        gc_atm = bs_greeks(S, 100.0, T, r, 0.0, option_type="call", q=q)
+        self.assertAlmostEqual(gc_atm["delta"], dq, places=12)
+        self.assertAlmostEqual(gc_atm["theta"], q * S * dq - r * 100.0 * dr, places=12)
+        self.assertAlmostEqual(gc_atm["rho"], 100.0 * T * dr, places=12)
+
+        # ITM put at K=120
+        gp_itm = bs_greeks(S, 120.0, T, r, 0.0, option_type="put", q=q)
+        self.assertAlmostEqual(gp_itm["delta"], -dq, places=12)
+        self.assertAlmostEqual(gp_itm["theta"], r * 120.0 * dr - q * S * dq, places=12)
+        self.assertAlmostEqual(gp_itm["rho"], -120.0 * T * dr, places=12)
+
+        # Vectorized mix of T=0 and T>0 with sigma=0
+        px_vec = bs_price(S, np.array([100.0, 100.0]), np.array([0.0, T]), r, 0.0, option_type="call", q=q)
+        np.testing.assert_allclose(px_vec, [0.0, S * dq - 100.0 * dr], atol=1e-12)
 
     def test_heston_fourier_matches_bs_limit_and_mc_and_skew(self) -> None:
         S, K, T, r = 100.0, 100.0, 0.5, 0.03
@@ -233,24 +360,69 @@ class TestProject2OUAndKalman(unittest.TestCase):
         y = df["y"].to_numpy()
         beta_true = df["beta_true"].to_numpy()
 
-        ols = ols_static_hedge_ratio(x, y, train_end=200)
+        train_end = 200
+        ols = ols_static_hedge_ratio(x, y, train_end=train_end)
         kf = kalman_hedge_ratio(x, y, delta=5e-6, obs_var=10.0)
 
-        warmup = 40
-        ols_rmse = float(np.sqrt(np.mean((ols["beta_series"][warmup:] - beta_true[warmup:]) ** 2)))
-        kf_rmse = float(np.sqrt(np.mean((kf["beta"][warmup:] - beta_true[warmup:]) ** 2)))
+        # Evaluate both strictly out-of-sample on [train_end:]
+        ols_rmse = float(np.sqrt(np.mean((ols["beta_series"][train_end:] - beta_true[train_end:]) ** 2)))
+        kf_rmse = float(np.sqrt(np.mean((kf["beta"][train_end:] - beta_true[train_end:]) ** 2)))
         self.assertLess(kf_rmse, 0.25 * ols_rmse)
 
-        # Backtest comparison & transaction cost accounting
-        bt_zero = backtest_pair_strategy(x, y, kf["beta"], kf["z_score"], entry_z=1.2, exit_z=0.2, cost_bps=0.0)
-        bt_cost = backtest_pair_strategy(x, y, kf["beta"], kf["z_score"], entry_z=1.2, exit_z=0.2, cost_bps=5.0)
-        bt_ols = backtest_pair_strategy(x, y, ols["beta_series"], ols["z_score"], entry_z=1.2, exit_z=0.2, cost_bps=5.0)
+        # Backtest comparison & transaction cost accounting (strictly OOS [train_end:])
+        bt_zero = backtest_pair_strategy(
+            x, y, kf["beta"], kf["z_score"], entry_z=1.2, exit_z=0.2, cost_bps=0.0, warmup=train_end
+        )
+        bt_cost = backtest_pair_strategy(
+            x, y, kf["beta"], kf["z_score"], entry_z=1.2, exit_z=0.2, cost_bps=5.0, warmup=train_end
+        )
+        bt_ols = backtest_pair_strategy(
+            x, y, ols["beta_series"], ols["z_score"], entry_z=1.2, exit_z=0.2, cost_bps=5.0, warmup=train_end
+        )
 
         self.assertGreater(bt_cost["total_trades"], 5)
         self.assertGreater(bt_cost["total_tx_cost"], 0.0)
         self.assertLess(bt_cost["total_return"], bt_zero["total_return"])
         self.assertGreater(bt_cost["sharpe"], 0.5)
         self.assertGreater(bt_cost["sharpe"], bt_ols["sharpe"])
+        # No entry allowed when |z| >= stop_z (4.5)
+        sig_ols = bt_ols["signal"]
+        entries_ols = (sig_ols[1:] != 0.0) & (sig_ols[:-1] == 0.0)
+        self.assertFalse(np.any(np.abs(ols["z_score"][1:][entries_ols]) >= 4.5))
+
+    def test_pair_backtest_stop_loss_cooldown_and_p2_strict_oos(self) -> None:
+        # Synthetic z-score exercising: (1) blocked initial entry beyond stop_z,
+        # (2) stop-loss exit + cooldown while still outside exit_z, (3) reset on
+        # |z| <= exit_z, (4) reset on zero crossing.
+        z = np.array([
+            0.0, -5.5, -2.0, -5.0, -5.2, -3.5, -2.0, -0.1, -2.0, 0.0,
+            2.0, 5.0, 3.0, -2.0, 0.1,
+        ])
+        n = z.size
+        x = np.full(n, 100.0)
+        y = np.full(n, 100.0)
+        beta = np.ones(n)
+        bt = backtest_pair_strategy(
+            x, y, beta, z, entry_z=1.5, exit_z=0.25, stop_z=4.5, cost_bps=5.0, warmup=0
+        )
+        expected_sig = np.array([
+            0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 0.0, 1.0, 0.0,
+            -1.0, 0.0, 0.0, 1.0, 0.0,
+        ])
+        np.testing.assert_array_equal(bt["signal"], expected_sig)
+
+        with self.assertRaises(ValueError):
+            ols_static_hedge_ratio(x, y, train_end=1)
+        with self.assertRaises(ValueError):
+            ols_static_hedge_ratio(x, y, train_end=n + 1)
+
+        # Verify Project 2 CLI runner evaluates strictly OOS on [200:]
+        with contextlib.redirect_stdout(io.StringIO()):
+            p2_out = p2_project.run_project(seed=42)
+        np.testing.assert_array_equal(p2_out["bt_ols"]["signal"][:200], np.zeros(200))
+        np.testing.assert_array_equal(p2_out["bt_kf"]["signal"][:200], np.zeros(200))
+        self.assertLess(p2_out["kf_beta_rmse"], 0.25 * p2_out["ols_beta_rmse"])
+        self.assertGreater(p2_out["bt_kf"]["sharpe"], p2_out["bt_ols"]["sharpe"])
 
 
 class TestProject3RMTAndAlmgrenChriss(unittest.TestCase):
@@ -309,6 +481,64 @@ class TestProject3RMTAndAlmgrenChriss(unittest.TestCase):
         self.assertAlmostEqual(float(np.sum(w1)), 1.0, places=6)
         self.assertTrue(np.all(w1 >= -1e-7))
         self.assertLess(float(np.sum(np.abs(w1 - w_eq))), float(np.sum(np.abs(w0 - w_eq))))
+
+    def test_rmt_fit_sigma2_and_solver_feasibility_scale_invariance(self) -> None:
+        # M14: Strong multi-factor panels must not cascade to 50/50 signal modes
+        for idio_vol in (0.15, 0.10):
+            p10 = simulate_factor_panel(
+                n_assets=50, n_obs=150, n_factors=10, factor_vol=0.25, idio_vol=idio_vol, seed=42
+            )
+            corr10 = np.corrcoef(p10["returns"], rowvar=False)
+            res10 = rmt_clip_correlation(corr10, n_obs=150, fit_sigma2=True)
+            self.assertLess(res10["n_signal_modes"], 25)
+            self.assertGreater(res10["sigma2_eff"], 0.05)
+            self.assertAlmostEqual(float(np.trace(res10["corr_clean"])), 50.0, places=10)
+            self.assertGreater(float(np.min(res10["clean_eigenvalues"])), 0.0)
+
+        # Residual variance equals mean of the (N - K) bulk modes
+        panel = simulate_factor_panel(n_assets=50, n_obs=650, n_factors=4, seed=42)
+        r_is = panel["returns"][:150]
+        corr4 = np.corrcoef(r_is, rowvar=False)
+        rc4 = rmt_clip_correlation(corr4, n_obs=150, fit_sigma2=True)
+        k_sig = rc4["n_signal_modes"]
+        self.assertEqual(k_sig, 3)
+        expected_sigma2 = float(np.mean(rc4["raw_eigenvalues"][k_sig:]))
+        self.assertAlmostEqual(rc4["sigma2_eff"], expected_sigma2, places=10)
+
+        # M18: Infeasible box/budget constraints raise ValueError cleanly
+        for long_only in (True, False):
+            for pen in (0.0, 0.05):
+                with self.assertRaises(ValueError):
+                    markowitz_turnover_weights(
+                        np.zeros(5), np.eye(5), turnover_penalty=pen, long_only=long_only, max_weight=0.1
+                    )
+
+        # M18: Daily vs annualized scale invariance for long-only GMV & Markowitz
+        cov_d = rmt_clean_covariance(r_is)["cov"]
+        w_gmv_d = minimum_variance_weights(cov_d, long_only=True)
+        w_gmv_a = minimum_variance_weights(cov_d * 252.0, long_only=True)
+        np.testing.assert_allclose(w_gmv_d, w_gmv_a, atol=1e-7)
+        self.assertAlmostEqual(float(np.sum(w_gmv_d)), 1.0, places=12)
+        self.assertTrue(np.all(w_gmv_d >= 0.0))
+
+        mu_d = np.mean(r_is, axis=0)
+        w_eq = np.full(50, 1.0 / 50.0)
+        for pen_d in (0.0, 0.05 / 252.0):
+            w_d = markowitz_turnover_weights(mu_d, cov_d, risk_aversion=5.0, w_prev=w_eq, turnover_penalty=pen_d)
+            w_a = markowitz_turnover_weights(
+                mu_d * 252.0, cov_d * 252.0, risk_aversion=5.0, w_prev=w_eq, turnover_penalty=pen_d * 252.0
+            )
+            np.testing.assert_allclose(w_d, w_a, atol=1e-6)
+
+        # Infeasible w_prev outside max_weight still converges to a feasible portfolio
+        w_bad_prev = np.zeros(5)
+        w_bad_prev[0] = 1.0
+        w_feas = markowitz_turnover_weights(
+            np.linspace(0.01, 0.05, 5), np.eye(5) * 0.04, w_prev=w_bad_prev, turnover_penalty=0.01, max_weight=0.3
+        )
+        self.assertAlmostEqual(float(np.sum(w_feas)), 1.0, places=6)
+        self.assertTrue(np.all(w_feas >= -1e-6))
+        self.assertTrue(np.all(w_feas <= 0.3 + 1e-6))
 
     def test_almgren_chriss_boundaries_twap_frontier_and_mc(self) -> None:
         X, T, sigma, eta, gamma = 100_000.0, 1.0, 0.95, 2.5e-6, 2.5e-7

@@ -49,7 +49,14 @@ def bs_price(
     sig_arr = np.asarray(sigma, dtype=np.float64)
 
     S_b, K_b, T_b, sig_b = np.broadcast_arrays(S_arr, K_arr, T_arr, sig_arr)
-    intrinsic = np.maximum(S_b - K_b, 0.0) if opt == "call" else np.maximum(K_b - S_b, 0.0)
+    tau_pos = np.maximum(T_b, 0.0)
+    disc_s_0 = S_b * np.exp(-q * tau_pos)
+    disc_k_0 = K_b * np.exp(-r * tau_pos)
+    intrinsic = (
+        np.maximum(disc_s_0 - disc_k_0, 0.0)
+        if opt == "call"
+        else np.maximum(disc_k_0 - disc_s_0, 0.0)
+    )
 
     positive = (T_b > 0.0) & (sig_b > 0.0)
     out = np.array(intrinsic, dtype=np.float64, copy=True)
@@ -110,6 +117,26 @@ def bs_greeks(
     rho = np.zeros_like(S_b, dtype=np.float64)
 
     positive = (T_b > 0.0) & (sig_b > 0.0)
+    deterministic = (T_b > 0.0) & (sig_b <= 0.0)
+    if np.any(deterministic):
+        s_d = S_b[deterministic]
+        k_d = K_b[deterministic]
+        t_d = T_b[deterministic]
+        dq_d = np.exp(-q * t_d)
+        dr_d = np.exp(-r * t_d)
+        pv_s = s_d * dq_d
+        pv_k = k_d * dr_d
+        if opt == "call":
+            itm = pv_s > pv_k
+            delta[deterministic] = np.where(itm, dq_d, 0.0)
+            theta[deterministic] = np.where(itm, q * pv_s - r * pv_k, 0.0)
+            rho[deterministic] = np.where(itm, k_d * t_d * dr_d, 0.0)
+        else:
+            itm = pv_s < pv_k
+            delta[deterministic] = np.where(itm, -dq_d, 0.0)
+            theta[deterministic] = np.where(itm, r * pv_k - q * pv_s, 0.0)
+            rho[deterministic] = np.where(itm, -k_d * t_d * dr_d, 0.0)
+
     if np.any(positive):
         s_p = S_b[positive]
         k_p = K_b[positive]

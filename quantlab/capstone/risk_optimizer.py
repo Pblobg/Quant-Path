@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from typing import Tuple
 
 import numpy as np
+from scipy.linalg import cho_factor, cho_solve
 
 
 @dataclass(frozen=True)
@@ -175,31 +176,38 @@ def _solve_mu_for_zero_sum(
     tau: float,
     max_pos: float,
     tol: float = 1e-11,
-) -> np.ndarray:
+    mu_init: float | None = None,
+) -> Tuple[np.ndarray, float]:
     """Find mu such that sum(clip(S_tau(z - mu), -max_pos, max_pos)) == 0.
 
     Uses safeguarded Newton-bisection on the piecewise-linear monotone function
-    g(mu) = sum(v_i(mu)), converging to machine precision in ~4-6 iterations.
+    g(mu) = sum(v_i(mu)), converging to machine precision in ~1-5 iterations
+    (1 iteration when warm-started with `mu_init`).
     """
-    lo = float(np.min(z)) - tau - max_pos - 1e-6
-    hi = float(np.max(z)) + tau + max_pos + 1e-6
-    mu = float(np.mean(z))
+    z_min = float(z.min())
+    z_max = float(z.max())
+    lo = z_min - tau - max_pos - 1e-6
+    hi = z_max + tau + max_pos + 1e-6
+    mu = float(z.mean()) if mu_init is None else mu_init
     if not (lo < mu < hi):
         mu = 0.5 * (lo + hi)
 
+    upper_thr = tau + max_pos
     for _ in range(25):
         shifted = z - mu
         abs_s = np.abs(shifted)
-        v = np.clip(np.sign(shifted) * np.maximum(abs_s - tau, 0.0), -max_pos, max_pos)
-        g = float(np.sum(v))
+        mag = abs_s - tau
+        np.maximum(mag, 0.0, out=mag)
+        np.minimum(mag, max_pos, out=mag)
+        v = np.copysign(mag, shifted)
+        g = float(v.sum())
         if abs(g) <= tol or (hi - lo) <= 1e-13:
-            return v
+            return v, mu
         if g > 0.0:
             lo = mu
         else:
             hi = mu
-        # Exact piecewise-linear derivative: -(count of strictly active coords)
-        active = int(np.sum((abs_s > tau) & (abs_s < tau + max_pos)))
+        active = int(np.count_nonzero((abs_s > tau) & (abs_s < upper_thr)))
         if active > 0:
             mu_new = mu + g / float(active)
             if lo < mu_new < hi:
@@ -207,8 +215,10 @@ def _solve_mu_for_zero_sum(
                 continue
         mu = 0.5 * (lo + hi)
 
-    shifted = z - 0.5 * (lo + hi)
-    return np.clip(np.sign(shifted) * np.maximum(np.abs(shifted) - tau, 0.0), -max_pos, max_pos)
+    mu = 0.5 * (lo + hi)
+    shifted = z - mu
+    mag = np.minimum(np.maximum(np.abs(shifted) - tau, 0.0), max_pos)
+    return np.copysign(mag, shifted), mu
 
 
 def project_portfolio_constraints(
@@ -216,6 +226,7 @@ def project_portfolio_constraints(
     max_gross: float = 2.0,
     max_pos: float = 0.05,
     tol: float = 1e-8,
+    _dual_hint: list[float] | None = None,
 ) -> np.ndarray:
     """Exact Euclidean projection onto {w: 1^T w = 0, ||w||_1 <= max_gross, |w_i| <= max_pos}.
 
@@ -223,36 +234,83 @@ def project_portfolio_constraints(
         w_i(mu, tau) = clip(S_tau(z_i - mu), -max_pos, max_pos)
     solved via safeguarded Newton-bisection to high accuracy in microseconds.
     """
-    v0 = _solve_mu_for_zero_sum(z, tau=0.0, max_pos=max_pos, tol=tol)
-    gross0 = float(np.sum(np.abs(v0)))
-    if gross0 <= max_gross + tol:
-        return v0
+    inner_tol = min(tol * 0.1, 1e-9)
 
-    # Outer safeguarded Newton-bisection on L1 dual multiplier tau >= 0
-    tau_lo = 0.0
-    tau_hi = float(np.max(np.abs(z - np.median(z)))) + 1e-6
-    tau = min(0.5 * tau_hi, (gross0 - max_gross) / max(float(len(z)), 1.0))
-    inner_tol = max(tol, 1e-7)
+    # Fast warm-start check when caller supplies previous [mu, tau]
+    if _dual_hint is not None and _dual_hint[1] > 0.0:
+        mu_h, tau_h = _dual_hint[0], _dual_hint[1]
+        v_h, mu_h = _solve_mu_for_zero_sum(z, tau=tau_h, max_pos=max_pos, tol=inner_tol, mu_init=mu_h)
+        gross_h = float(np.abs(v_h).sum())
+        err_h = gross_h - max_gross
+        if abs(err_h) <= tol:
+            _dual_hint[0] = mu_h
+            _dual_hint[1] = tau_h
+            return v_h
+    else:
+        mu_h = None if _dual_hint is None else _dual_hint[0]
+        tau_h = 0.0
+        err_h = 0.0
 
-    for _ in range(18):
-        v = _solve_mu_for_zero_sum(z, tau=tau, max_pos=max_pos, tol=inner_tol)
-        gross = float(np.sum(np.abs(v)))
+    # Check if L1 constraint is inactive (tau = 0)
+    if tau_h == 0.0 or err_h < 0.0:
+        v0, mu0 = _solve_mu_for_zero_sum(z, tau=0.0, max_pos=max_pos, tol=tol, mu_init=mu_h)
+        gross0 = float(np.abs(v0).sum())
+        if gross0 <= max_gross + tol:
+            if _dual_hint is not None:
+                _dual_hint[0] = mu0
+                _dual_hint[1] = 0.0
+            return v0
+        tau_lo = 0.0
+        tau_hi = tau_h if (tau_h > 0.0 and err_h < 0.0) else float(np.max(np.abs(z - np.median(z)))) + 1e-6
+        tau = min(0.5 * tau_hi, (gross0 - max_gross) / max(float(len(z)), 1.0))
+        mu_cur = mu0
+    else:
+        # err_h > tol at tau_h > 0, so exact tau strictly exceeds tau_h
+        tau_lo = tau_h
+        tau_hi = max(tau_h * 2.0, float(np.max(np.abs(z - np.median(z)))) + 1e-6)
+        n_pos = int(np.count_nonzero((v_h > 1e-10) & (v_h < max_pos - 1e-10)))
+        n_neg = int(np.count_nonzero((v_h < -1e-10) & (v_h > -max_pos + 1e-10)))
+        if n_pos > 0 and n_neg > 0:
+            cand = tau_h + err_h * float(n_pos + n_neg) / (4.0 * float(n_pos * n_neg))
+            tau = cand if (tau_lo < cand < tau_hi) else 0.5 * (tau_lo + tau_hi)
+        else:
+            tau = 0.5 * (tau_lo + tau_hi)
+        mu_cur = mu_h
+
+    for _ in range(28):
+        v, mu_cur = _solve_mu_for_zero_sum(z, tau=tau, max_pos=max_pos, tol=inner_tol, mu_init=mu_cur)
+        gross = float(np.abs(v).sum())
         err = gross - max_gross
         if abs(err) <= tol or (tau_hi - tau_lo) <= tol * 0.1:
-            return _solve_mu_for_zero_sum(z, tau=tau, max_pos=max_pos, tol=min(tol, 1e-10))
+            v_fin, mu_fin = _solve_mu_for_zero_sum(
+                z, tau=tau, max_pos=max_pos, tol=min(tol, 1e-10), mu_init=mu_cur
+            )
+            if _dual_hint is not None:
+                _dual_hint[0] = mu_fin
+                _dual_hint[1] = tau
+            return v_fin
         if err > 0.0:
             tau_lo = tau
         else:
             tau_hi = tau
-        n_interior = int(np.sum((np.abs(v) > 1e-10) & (np.abs(v) < max_pos - 1e-10)))
-        if n_interior > 0:
-            tau_new = tau + err / float(n_interior)
+        # Exact piecewise-linear derivative d(||v||_1)/d(tau) = -4 * n_+ * n_- / (n_+ + n_-)
+        n_pos = int(np.count_nonzero((v > 1e-10) & (v < max_pos - 1e-10)))
+        n_neg = int(np.count_nonzero((v < -1e-10) & (v > -max_pos + 1e-10)))
+        if n_pos > 0 and n_neg > 0:
+            slope = 4.0 * float(n_pos * n_neg) / float(n_pos + n_neg)
+            tau_new = tau + err / slope
             if tau_lo < tau_new < tau_hi:
                 tau = tau_new
                 continue
         tau = 0.5 * (tau_lo + tau_hi)
 
-    return _solve_mu_for_zero_sum(z, tau=tau_hi, max_pos=max_pos, tol=min(tol, 1e-10))
+    v_fin, mu_fin = _solve_mu_for_zero_sum(
+        z, tau=tau_hi, max_pos=max_pos, tol=min(tol, 1e-10), mu_init=mu_cur
+    )
+    if _dual_hint is not None:
+        _dual_hint[0] = mu_fin
+        _dual_hint[1] = tau_hi
+    return v_fin
 
 
 def solve_tc_aware_portfolio(
@@ -264,8 +322,8 @@ def solve_tc_aware_portfolio(
     eta: float = 0.0035,
     max_gross: float = 2.0,
     max_pos: float = 0.05,
-    max_iter: int = 28,
-    tol: float = 1e-5,
+    max_iter: int = 120,
+    tol: float = 1e-6,
 ) -> np.ndarray:
     """Solve TC-aware convex portfolio problem via 2-block ADMM.
 
@@ -294,26 +352,42 @@ def solve_tc_aware_portfolio(
             w = project_portfolio_constraints(w_unc, max_gross=max_gross, max_pos=max_pos, tol=1e-7)
         y_acc = w.copy()
         t_acc = 1.0
+        dual_hint = [0.0, 0.0]
+        proj_tol = max(tol * 0.5, 1e-8)
         for k in range(max_iter):
             grad = H @ y_acc - c
             w_new = project_portfolio_constraints(
-                y_acc - step * grad, max_gross=max_gross, max_pos=max_pos, tol=1e-6
+                y_acc - step * grad,
+                max_gross=max_gross,
+                max_pos=max_pos,
+                tol=proj_tol,
+                _dual_hint=dual_hint,
             )
             diff = w_new - w
-            if k >= 3 and float(np.dot(diff, diff)) < (tol * tol * 4.0):
-                return project_portfolio_constraints(w_new, max_gross=max_gross, max_pos=max_pos, tol=1e-11)
-            t_next = 0.5 * (1.0 + np.sqrt(1.0 + 4.0 * t_acc * t_acc))
-            y_acc = w_new + ((t_acc - 1.0) / t_next) * diff
+            if k >= 3 and float(np.dot(diff, diff)) < (tol * tol):
+                return project_portfolio_constraints(
+                    w_new, max_gross=max_gross, max_pos=max_pos, tol=1e-11, _dual_hint=dual_hint
+                )
+            # O'Donoghue-Candes (2015) adaptive momentum restart for linear convergence
+            if float(np.dot(y_acc - w_new, diff)) > 0.0:
+                t_acc = 1.0
+                y_acc = w_new.copy()
+            else:
+                t_next = 0.5 * (1.0 + np.sqrt(1.0 + 4.0 * t_acc * t_acc))
+                y_acc = w_new + ((t_acc - 1.0) / t_next) * diff
+                t_acc = t_next
             w = w_new
-            t_acc = t_next
-        return project_portfolio_constraints(w, max_gross=max_gross, max_pos=max_pos, tol=1e-11)
+        return project_portfolio_constraints(
+            w, max_gross=max_gross, max_pos=max_pos, tol=1e-11, _dual_hint=dual_hint
+        )
 
     # Choose well-conditioned ADMM penalty rho scaled to Hessian spectrum
     diag_scale = float(np.mean(np.diag(H)))
     rho = max(diag_scale * 2.5, 0.02)
 
     A = H + 2.0 * rho * np.eye(n)
-    L = np.linalg.cholesky(A)
+    c_fac = cho_factor(A, lower=True, check_finite=False)
+    A_inv = cho_solve(c_fac, np.eye(n, dtype=np.float64), check_finite=False)
 
     w = w_prev.copy()
     u = np.zeros(n, dtype=np.float64)  # u = w - w_prev
@@ -322,20 +396,23 @@ def solve_tc_aware_portfolio(
     y_v = np.zeros(n, dtype=np.float64)
 
     thresh = lambda_tc / rho
+    dual_hint = [0.0, 0.0]
+    proj_tol = max(tol * 0.5, 1e-8)
 
     for k in range(max_iter):
-        # 1. w-update via pre-factored Cholesky solve
+        # 1. w-update via pre-inverted Cholesky factor (80x80 matvec)
         rhs = c + rho * (w_prev + u - y_u) + rho * (v - y_v)
-        tmp = np.linalg.solve(L, rhs)
-        w = np.linalg.solve(L.T, tmp)
+        w = A_inv @ rhs
 
         # 2. u-update via L1 proximal (soft-thresholding)
         u_old = u
         v_old = v
         u = _soft_threshold(w - w_prev + y_u, thresh)
 
-        # 3. v-update via exact projection onto C
-        v = project_portfolio_constraints(w + y_v, max_gross=max_gross, max_pos=max_pos, tol=1e-6)
+        # 3. v-update via exact dual-warm-started projection onto C
+        v = project_portfolio_constraints(
+            w + y_v, max_gross=max_gross, max_pos=max_pos, tol=proj_tol, _dual_hint=dual_hint
+        )
 
         # 4. Dual updates
         r_u = w - w_prev - u
@@ -347,12 +424,17 @@ def solve_tc_aware_portfolio(
             prim_res = np.sqrt(float(np.dot(r_u, r_u) + np.dot(r_v, r_v)))
             du = u - u_old
             dv = v - v_old
-            dual_res = rho * np.sqrt(float(np.dot(du, du) + np.dot(dv, dv)))
+            # Guard both exact 2-block ADMM dual residual rho*||du + dv||_2 and
+            # componentwise norm so canceling updates cannot trigger early exit
+            s_sum = du + dv
+            dual_res = rho * np.sqrt(max(float(np.dot(s_sum, s_sum)), float(np.dot(du, du) + np.dot(dv, dv))))
             if prim_res < tol and dual_res < tol:
                 break
 
     # Final exact projection guarantees hard constraints hold to ~1e-11
-    return project_portfolio_constraints(v, max_gross=max_gross, max_pos=max_pos, tol=1e-11)
+    return project_portfolio_constraints(
+        v, max_gross=max_gross, max_pos=max_pos, tol=1e-11, _dual_hint=dual_hint
+    )
 
 
 def naive_decile_weights(
@@ -381,6 +463,8 @@ def sample_markowitz_weights(
     max_gross: float = 2.0,
     max_pos: float = 0.05,
     w_init: np.ndarray | None = None,
+    max_iter: int = 120,
+    tol: float = 1e-6,
 ) -> np.ndarray:
     """Raw Sample-Covariance Markowitz benchmark (no RMT cleaning, no TC penalty)."""
     n = len(alpha)
@@ -395,5 +479,6 @@ def sample_markowitz_weights(
         eta=0.0,
         max_gross=max_gross,
         max_pos=max_pos,
-        max_iter=20,
+        max_iter=max_iter,
+        tol=tol,
     )

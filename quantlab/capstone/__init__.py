@@ -33,6 +33,10 @@ from .backtest_stats import (
     compute_ic_decay,
     simulate_portfolio_returns,
     compute_deflated_sharpe_ratio,
+    compute_deflated_sharpe_diagnostics,
+    default_newey_west_lag,
+    hansen_hodrick_tstat,
+    newey_west_tstat,
 )
 
 __all__ = [
@@ -60,4 +64,8 @@ __all__ = [
     "compute_ic_decay",
     "simulate_portfolio_returns",
     "compute_deflated_sharpe_ratio",
+    "compute_deflated_sharpe_diagnostics",
+    "default_newey_west_lag",
+    "hansen_hodrick_tstat",
+    "newey_west_tstat",
 ]

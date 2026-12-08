@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from quantlab.core.cointegration_kalman import ols_static_hedge_ratio
+from quantlab.core.cointegration_kalman import backtest_pair_strategy, ols_static_hedge_ratio
 from quantlab.data.synthetic_market import (
     simulate_cointegrated_pair,
     simulate_gbm,
@@ -74,27 +74,32 @@ def run_project(seed: int = 42) -> dict[str, object]:
     ols_res = ols_static_hedge_ratio(x, y, train_end=train_split)
     kf_res = solutions.track_kalman_hedge_ratio(x, y, delta=5e-6, obs_var=10.0)
 
-    warmup = 40
-    ols_beta_rmse = float(np.sqrt(np.mean((ols_res["beta_series"][warmup:] - beta_true[warmup:]) ** 2)))
-    kf_beta_rmse = float(np.sqrt(np.mean((kf_res["beta"][warmup:] - beta_true[warmup:]) ** 2)))
+    # Evaluate both models strictly out-of-sample on [train_split:] so static OLS
+    # is never scored on its own training bars [0:train_split].
+    ols_beta_rmse = float(
+        np.sqrt(np.mean((ols_res["beta_series"][train_split:] - beta_true[train_split:]) ** 2))
+    )
+    kf_beta_rmse = float(
+        np.sqrt(np.mean((kf_res["beta"][train_split:] - beta_true[train_split:]) ** 2))
+    )
 
-    print("\n[3] Dynamic Hedge Ratio Tracking (beta_t drift + regime wave)")
+    print(f"\n[3] Dynamic Hedge Ratio Tracking (OOS bars [{train_split}:{len(x)}], beta_t drift + wave)")
     print("-" * 78)
-    print(f"Static OLS beta (fit on first {train_split} bars): {ols_res['beta']:.4f} | RMSE vs true beta_t: {ols_beta_rmse:.4f}")
-    print(f"Online 2D Kalman Filter final beta:       {kf_res['beta'][-1]:.4f} | RMSE vs true beta_t: {kf_beta_rmse:.4f}")
+    print(f"Static OLS beta (fit on first {train_split} bars): {ols_res['beta']:.4f} | OOS RMSE vs beta_t: {ols_beta_rmse:.4f}")
+    print(f"Online 2D Kalman Filter final beta:       {kf_res['beta'][-1]:.4f} | OOS RMSE vs beta_t: {kf_beta_rmse:.4f}")
     print(f"Tracking Error Reduction: {(1.0 - kf_beta_rmse / ols_beta_rmse) * 100.0:.1f}%")
 
-    # 4. Dollar-Neutral Spread Backtest (Net of 5 bps Bid-Ask Costs)
-    bt_ols = solutions.run_dollar_neutral_backtest(
+    # 4. Beta/Spread-Neutral (Unit Gross Notional) Backtest — Strictly OOS [train_split:]
+    bt_ols = backtest_pair_strategy(
         x=x, y=y, beta=ols_res["beta_series"], z_score=ols_res["z_score"],
-        entry_z=1.2, exit_z=0.2, cost_bps=5.0,
+        entry_z=1.2, exit_z=0.2, cost_bps=5.0, warmup=train_split,
     )
-    bt_kf = solutions.run_dollar_neutral_backtest(
+    bt_kf = backtest_pair_strategy(
         x=x, y=y, beta=kf_res["beta"], z_score=kf_res["z_score"],
-        entry_z=1.2, exit_z=0.2, cost_bps=5.0,
+        entry_z=1.2, exit_z=0.2, cost_bps=5.0, warmup=train_split,
     )
 
-    print("\n[4] Dollar-Neutral Pair Backtest Net of 5 bps Bid-Ask Costs")
+    print(f"\n[4] Beta/Spread-Neutral Pair Backtest (OOS [{train_split}:{len(x)}], 5 bps Bid-Ask Costs)")
     print("-" * 78)
     print(f"{'Metric':<28} | {'Static OLS':>20} | {'2D Kalman Filter':>20}")
     print("-" * 78)

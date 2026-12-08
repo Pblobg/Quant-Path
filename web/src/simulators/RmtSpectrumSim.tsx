@@ -49,19 +49,54 @@ export function RmtSpectrumSim() {
   const [factorStrength, setFactorStrength] = useState(0.85);
   const [seed, setSeed] = useState(2025);
 
+  const effectiveDays = Math.max(nDays, nAssets + 10);
+
   const sim = useMemo(() => {
     const rng = createRng(seed);
     const oosDays = 250;
-    const totalDays = nDays + oosDays;
+    const totalDays = effectiveDays + oosDays;
 
-    // Generate factor loadings B (N x K)
+    // Generate full-rank K factor loadings B (N x K):
+    // k = 0: all-positive market mode; k = 1..K-1: sector/style contrast modes
+    // orthogonalized via modified Gram-Schmidt so all K modes span distinct eigen-directions.
+    const cols: number[][] = [];
+    for (let k = 0; k < nFactors; k++) {
+      const col = new Array<number>(nAssets);
+      if (k === 0) {
+        for (let i = 0; i < nAssets; i++) {
+          col[i] = factorStrength * (0.65 + 0.35 * rng());
+        }
+      } else {
+        // Assign assets across K balanced sectors so K-1 contrasts are linearly independent of market
+        for (let i = 0; i < nAssets; i++) {
+          const sector = i % nFactors;
+          const base = sector === k ? 1 : sector === 0 ? -1 / Math.max(nFactors - 1, 1) : 0;
+          col[i] = base + 0.12 * randn(rng);
+        }
+        // Modified Gram-Schmidt orthogonalization against prior columns
+        for (let prev = 0; prev < cols.length; prev++) {
+          const pCol = cols[prev];
+          let dot = 0;
+          let pNorm2 = 0;
+          for (let i = 0; i < nAssets; i++) {
+            dot += col[i] * pCol[i];
+            pNorm2 += pCol[i] * pCol[i];
+          }
+          const proj = dot / Math.max(pNorm2, 1e-12);
+          for (let i = 0; i < nAssets; i++) col[i] -= proj * pCol[i];
+        }
+        // Rescale to distinct sector-mode RMS amplitude (slightly tiered below market mode)
+        let norm2 = 0;
+        for (let i = 0; i < nAssets; i++) norm2 += col[i] * col[i];
+        const tier = 0.62 - 0.04 * (k - 1);
+        const targetNorm = factorStrength * tier * Math.sqrt(nAssets);
+        const scale = targetNorm / Math.sqrt(Math.max(norm2, 1e-12));
+        for (let i = 0; i < nAssets; i++) col[i] *= scale;
+      }
+      cols.push(col);
+    }
     const loadings: number[][] = Array.from({ length: nAssets }, (_, i) =>
-      Array.from({ length: nFactors }, (_, k) => {
-        if (k === 0) return factorStrength * (0.55 + 0.5 * rng()); // market mode
-        // Sector-like block loadings
-        const sector = i % Math.max(nFactors - 1, 1);
-        return sector === k - 1 ? factorStrength * (0.65 + 0.3 * rng()) : factorStrength * 0.12 * randn(rng);
-      })
+      Array.from({ length: nFactors }, (_, k) => cols[k][i])
     );
 
     const idioVols = Array.from({ length: nAssets }, () => 0.011 + 0.008 * rng());
@@ -71,8 +106,8 @@ export function RmtSpectrumSim() {
       Array.from({ length: totalDays }, () => 0.01 * randn(rng))
     );
 
-    // Asset returns split into IS [0..nDays) and OOS [nDays..totalDays)
-    const isReturns: number[][] = Array.from({ length: nAssets }, () => new Array<number>(nDays));
+    // Asset returns split into IS [0..effectiveDays) and OOS [effectiveDays..totalDays)
+    const isReturns: number[][] = Array.from({ length: nAssets }, () => new Array<number>(effectiveDays));
     const oosReturns: number[][] = Array.from({ length: nAssets }, () => new Array<number>(oosDays));
 
     for (let i = 0; i < nAssets; i++) {
@@ -81,15 +116,15 @@ export function RmtSpectrumSim() {
         for (let k = 0; k < nFactors; k++) {
           r += loadings[i][k] * factorRets[k][t];
         }
-        if (t < nDays) isReturns[i][t] = r;
-        else oosReturns[i][t - nDays] = r;
+        if (t < effectiveDays) isReturns[i][t] = r;
+        else oosReturns[i][t - effectiveDays] = r;
       }
     }
 
     const { corr, stds } = sampleCorrelationMatrix(isReturns);
     const { eigenvalues, eigenvectors } = jacobiEigen(corr, 55, 1e-9);
 
-    const q = nAssets / nDays;
+    const q = nAssets / effectiveDays;
     // Standard MP edge (with bulk variance sigma^2 adjusted by signal modes iteratively once)
     const roughLambdaPlus = Math.pow(1 + Math.sqrt(q), 2);
     const signalSum = eigenvalues
@@ -145,7 +180,7 @@ export function RmtSpectrumSim() {
       oosVolRaw,
       oosVolRmt,
     };
-  }, [nAssets, nDays, nFactors, factorStrength, seed]);
+  }, [nAssets, effectiveDays, nFactors, factorStrength, seed]);
 
   // Chart 1: Bulk eigenvalue histogram + Marchenko-Pastur analytical curve
   const mpPlot = useMemo(() => {
@@ -229,22 +264,26 @@ export function RmtSpectrumSim() {
             max={60}
             step={5}
             value={nAssets}
-            onChange={(e) => setNAssets(parseInt(e.target.value, 10))}
+            onChange={(e) => {
+              const nextN = parseInt(e.target.value, 10);
+              setNAssets(nextN);
+              setNDays((prev) => Math.max(prev, nextN + 10));
+            }}
           />
         </div>
 
         <div className="control-group">
           <div className="control-label-row">
             <span>Lookback Window (T Days)</span>
-            <span className="control-value tabular-nums">{nDays}</span>
+            <span className="control-value tabular-nums">{effectiveDays}</span>
           </div>
           <input
             type="range"
             min={Math.max(nAssets + 10, 60)}
             max={500}
             step={10}
-            value={Math.max(nDays, nAssets + 10)}
-            onChange={(e) => setNDays(parseInt(e.target.value, 10))}
+            value={effectiveDays}
+            onChange={(e) => setNDays(Math.max(parseInt(e.target.value, 10), nAssets + 10))}
           />
         </div>
 

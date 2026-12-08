@@ -59,7 +59,7 @@ STOOQ_BASKET: Dict[str, List[str]] = {
         "intc", "csco", "txn", "qcom", "amat", "mu", "now", "ibm",
     ],
     "Financials": [
-        "jpm", "bac", "wfc", "gs", "ms", "c", "blk", "sch",
+        "jpm", "bac", "wfc", "gs", "ms", "c", "blk", "schw",
         "axp", "spgi", "cb", "mmc", "pnc", "usb", "trow", "aig",
     ],
     "Healthcare": [
@@ -68,7 +68,7 @@ STOOQ_BASKET: Dict[str, List[str]] = {
     ],
     "Industrials": [
         "cat", "hon", "unp", "ups", "ba", "rtx", "de", "lmt",
-        "ge", "mmm", "etn", "itw", "emr", "fdX".lower(), "noc", "csx",
+        "ge", "mmm", "etn", "itw", "emr", "fdx", "noc", "csx",
     ],
     "Consumer": [
         "amzn", "wmt", "pg", "ko", "pep", "cost", "hd", "mcd",
@@ -213,7 +213,7 @@ def generate_universe(
     c_mom = 0.00024         # vol-scaled 63d-skip-5d momentum
     c_rev = -0.00027        # 5d sector-neutral OU reversal
     c_vasym = -0.00018      # downside-upside vol asymmetry penalty
-    c_inter_liq = -0.00052  # CGW (1993): reversal x volume-liquidity regime (orthogonal to linear)
+    c_inter_liq = -0.00052  # CGW (1993): reversal x volume-liquidity regime (non-linear interaction)
     c_inter_mom = 0.00040   # Daniel-Moskowitz (2016): momentum persistence in calm vs crash vol regimes
 
     for t in range(1, n_days):
@@ -248,7 +248,9 @@ def generate_universe(
             # 5. Realized 21d volatility regime
             z_vol = _cs_zscore(tot_vol)
 
-            # Non-linear regime interactions (zero linear correlation; discoverable by depth-2 GBDT)
+            # Non-linear regime interactions discoverable by depth-2 GBDT
+            # (note: right-skewed vol/liquidity shocks induce mild positive linear
+            # correlation with the base signals rather than exact orthogonality)
             # (a) Campbell-Grossman-Wang (1993): high-volume moves revert, low-volume moves persist
             inter_liq = z_rev5 * np.tanh(1.5 * z_liq)
             # (b) Daniel-Moskowitz (2016): momentum works in low-vol regimes, crashes in high-vol
@@ -334,6 +336,16 @@ def load_stooq_universe(
 
     Automatically falls back to `generate_universe(seed=fallback_seed)` if the
     network is unavailable or insufficient aligned tickers are retrieved.
+
+    Notes
+    -----
+    - **Survivorship bias caveat:** `STOOQ_BASKET` is a curated basket of
+      present-day liquid US large-cap equities and drops tickers with fewer
+      than `n_days` rows, so live-data runs are for demonstration only and are
+      not survivorship-bias-free (unlike point-in-time CRSP/delisting panels).
+    - **Causality / missing data:** Missing intermediate quotes are filled
+      strictly forward via `.ffill()` (never `.bfill()`, avoiding leading
+      lookahead). Note that `.ffill()` can introduce stale zero-return days.
     """
     frames_close: Dict[str, pd.Series] = {}
     frames_open: Dict[str, pd.Series] = {}
@@ -382,18 +394,46 @@ def load_stooq_universe(
     if len(frames_close) < min_assets:
         return generate_universe(n_assets=80, n_days=n_days, seed=fallback_seed)
 
-    close_df = pd.DataFrame(frames_close).sort_index().ffill().dropna(axis=0, how="any")
-    if len(close_df) < n_days:
+    close_full = pd.DataFrame(frames_close).sort_index().ffill().dropna(axis=0, how="any")
+    if len(close_full) < n_days:
         return generate_universe(n_assets=80, n_days=n_days, seed=fallback_seed)
 
-    close_df = close_df.tail(n_days)
+    close_df = close_full.tail(n_days)
+    full_idx = close_full.index
     idx = close_df.index
     cols = list(close_df.columns)
 
-    open_df = pd.DataFrame(frames_open).reindex(index=idx, columns=cols).ffill().bfill()
-    high_df = pd.DataFrame(frames_high).reindex(index=idx, columns=cols).ffill().bfill()
-    low_df = pd.DataFrame(frames_low).reindex(index=idx, columns=cols).ffill().bfill()
-    vol_df = pd.DataFrame(frames_vol).reindex(index=idx, columns=cols).ffill().bfill()
+    # Strictly causal forward-fill only (no .bfill() lookahead). Any remaining
+    # leading NaN in O/H/L falls back to contemporaneous same-day Close; Volume
+    # falls back to 1.0 share.
+    open_df = (
+        pd.DataFrame(frames_open)
+        .reindex(index=full_idx, columns=cols)
+        .ffill()
+        .loc[idx]
+        .fillna(close_df)
+    )
+    high_df = (
+        pd.DataFrame(frames_high)
+        .reindex(index=full_idx, columns=cols)
+        .ffill()
+        .loc[idx]
+        .fillna(close_df)
+    )
+    low_df = (
+        pd.DataFrame(frames_low)
+        .reindex(index=full_idx, columns=cols)
+        .ffill()
+        .loc[idx]
+        .fillna(close_df)
+    )
+    vol_df = (
+        pd.DataFrame(frames_vol)
+        .reindex(index=full_idx, columns=cols)
+        .ffill()
+        .loc[idx]
+        .fillna(1.0)
+    )
 
     close_arr = close_df.to_numpy(dtype=np.float64)
     ret_arr = np.zeros_like(close_arr)

@@ -18,7 +18,8 @@ from dataclasses import dataclass
 from typing import Dict, Iterator, List, Tuple
 
 import numpy as np
-from scipy.stats import spearmanr
+from scipy.linalg import cho_factor, cho_solve
+from scipy.stats import rankdata
 
 
 @dataclass(frozen=True)
@@ -101,7 +102,9 @@ class PurgedKFold:
         self.embargo_days = embargo_days
 
     def split(self, date_indices: np.ndarray) -> Iterator[Tuple[np.ndarray, np.ndarray]]:
-        """Yield (train_pos, val_pos) positional indices into `date_indices`."""
+        """Yield (train_pos, val_pos) positional indices into ascending `date_indices`."""
+        if len(date_indices) > 1 and np.any(np.diff(date_indices) < 0):
+            raise ValueError("PurgedKFold requires `date_indices` sorted in non-decreasing order.")
         n = len(date_indices)
         fold_sizes = np.full(self.n_splits, n // self.n_splits, dtype=np.int64)
         fold_sizes[: n % self.n_splits] += 1
@@ -138,12 +141,23 @@ def _rbf_kernel_ridge_fit_predict(
     d2_tr = np.maximum(tr_sq + tr_sq.T - 2.0 * (X_train @ X_train.T), 0.0)
     K_tr = np.exp(-gamma * d2_tr)
     K_tr[np.diag_indices_from(K_tr)] += reg
-    dual_coef = np.linalg.solve(K_tr, y_train)
+    c_fac = cho_factor(K_tr, lower=True, check_finite=False)
+    dual_coef = cho_solve(c_fac, y_train, check_finite=False)
 
     te_sq = np.sum(X_test ** 2, axis=1, keepdims=True)
     d2_te = np.maximum(te_sq + tr_sq.T - 2.0 * (X_test @ X_train.T), 0.0)
     K_te = np.exp(-gamma * d2_te)
     return K_te @ dual_coef
+
+
+def _standardize_fold(
+    X_train: np.ndarray,
+    X_test: np.ndarray,
+) -> Tuple[np.ndarray, np.ndarray]:
+    """Standardize features strictly using training-fold mean and std (zero leak)."""
+    mu = np.mean(X_train, axis=0, keepdims=True)
+    sd = np.std(X_train, axis=0, keepdims=True) + 1e-8
+    return (X_train - mu) / sd, (X_test - mu) / sd
 
 
 def _single_leakage_trial(
@@ -183,12 +197,7 @@ def _single_leakage_trial(
     y_all = y_fwd[valid_start:valid_end]
     ret_next = ret[valid_start + 1 : valid_end + 1]
 
-    for j in range(n_assets):
-        mu = np.mean(X_all[:, j, :], axis=0, keepdims=True)
-        sd = np.std(X_all[:, j, :], axis=0, keepdims=True) + 1e-8
-        X_all[:, j, :] = (X_all[:, j, :] - mu) / sd
-
-    # 1. Naive Random 5-Fold CV (shuffling dates)
+    # 1. Naive Random 5-Fold CV (shuffling dates; standardization fitted inside each train fold)
     n_folds = 5
     perm = rng.permutation(n_valid)
     fold_bounds = np.array_split(perm, n_folds)
@@ -199,15 +208,16 @@ def _single_leakage_trial(
         tr_mask[te_idx] = False
         tr_idx = np.where(tr_mask)[0]
         for j in range(n_assets):
+            x_tr, x_te = _standardize_fold(X_all[tr_idx, j, :], X_all[te_idx, j, :])
             preds_naive[te_idx, j] = _rbf_kernel_ridge_fit_predict(
-                X_all[tr_idx, j, :],
+                x_tr,
                 y_all[tr_idx, j],
-                X_all[te_idx, j, :],
+                x_te,
                 gamma=0.70,
                 reg=0.05,
             )
 
-    # 2. Purged & Embargoed Walk-Forward CV
+    # 2. Purged & Embargoed Walk-Forward CV (standardization strictly causal per train fold)
     wf_start = 180
     block = 30
     preds_purged = np.full((n_valid, n_assets), np.nan, dtype=np.float64)
@@ -220,36 +230,43 @@ def _single_leakage_trial(
             tr_idx = np.arange(0, max_tr + 1, dtype=np.int64)
             te_idx = np.arange(t0, t1, dtype=np.int64)
             for j in range(n_assets):
+                x_tr, x_te = _standardize_fold(X_all[tr_idx, j, :], X_all[te_idx, j, :])
                 preds_purged[te_idx, j] = _rbf_kernel_ridge_fit_predict(
-                    X_all[tr_idx, j, :],
+                    x_tr,
                     y_all[tr_idx, j],
-                    X_all[te_idx, j, :],
+                    x_te,
                     gamma=0.70,
                     reg=0.05,
                 )
         t0 = t1
 
     def _eval_preds(preds: np.ndarray, start_row: int) -> Tuple[float, float]:
-        ics = []
-        daily_pnl = []
-        for t in range(start_row, n_valid):
-            p = preds[t]
-            if not np.all(np.isfinite(p)):
-                continue
-            y_t = y_all[t]
-            if np.std(p) < 1e-12 or np.std(y_t) < 1e-12:
-                continue
-            ic_val = float(spearmanr(p, y_t).statistic)
-            if np.isfinite(ic_val):
-                ics.append(ic_val)
-            w = p - np.mean(p)
-            gross = np.sum(np.abs(w))
-            if gross > 1e-12:
-                w = 2.0 * w / gross
-            daily_pnl.append(float(np.dot(w, ret_next[t])))
+        p_sub = preds[start_row:n_valid]
+        y_sub = y_all[start_row:n_valid]
+        r_sub = ret_next[start_row:n_valid]
+        valid_rows = (
+            np.all(np.isfinite(p_sub), axis=1)
+            & (np.ptp(p_sub, axis=1) >= 1e-12)
+            & (np.ptp(y_sub, axis=1) >= 1e-12)
+        )
+        if not np.any(valid_rows):
+            return 0.0, 0.0
+        pv = p_sub[valid_rows]
+        yv = y_sub[valid_rows]
+        rv = r_sub[valid_rows]
+        rp = rankdata(pv, method="average", axis=1)
+        ry = rankdata(yv, method="average", axis=1)
+        rp -= np.mean(rp, axis=1, keepdims=True)
+        ry -= np.mean(ry, axis=1, keepdims=True)
+        num = np.sum(rp * ry, axis=1)
+        den = np.sqrt(np.sum(rp * rp, axis=1) * np.sum(ry * ry, axis=1))
+        good_ic = den > 1e-12
+        mean_ic = float(np.mean(num[good_ic] / den[good_ic])) if np.any(good_ic) else 0.0
 
-        mean_ic = float(np.mean(ics)) if ics else 0.0
-        pnl_arr = np.array(daily_pnl, dtype=np.float64)
+        w = pv - np.mean(pv, axis=1, keepdims=True)
+        gross = np.sum(np.abs(w), axis=1, keepdims=True)
+        w = np.where(gross > 1e-12, 2.0 * w / np.maximum(gross, 1e-12), 0.0)
+        pnl_arr = np.sum(w * rv, axis=1)
         if len(pnl_arr) > 2 and np.std(pnl_arr) > 1e-12:
             sharpe = float(np.sqrt(252.0) * np.mean(pnl_arr) / np.std(pnl_arr, ddof=1))
         else:
@@ -267,14 +284,21 @@ def run_leakage_experiment(
     n_days: int = 440,
     horizon: int = 5,
     embargo_days: int = 5,
-    n_trials: int = 3,
-) -> Dict[str, float]:
+    n_trials: int = 10,
+) -> Dict[str, float | int | str]:
     """Demonstrate catastrophic data leakage on PURE WHITE NOISE (true R^2 = 0).
 
     Averages across `n_trials` independent i.i.d. Gaussian white-noise panels
-    with overlapping 5-day forward labels and rolling features, comparing:
+    with overlapping h-day forward labels and rolling features, standardizing
+    strictly inside each training fold (zero pre-split leakage), comparing:
     1. Naive Random 5-Fold CV -> massive SPURIOUS Sharpe (> 1.5) & Rank IC.
     2. Purged & Embargoed Walk-Forward CV -> unbiased near-zero Sharpe & IC.
+
+    Note: Uses a flexible per-asset RBF Kernel Ridge estimator (gamma=0.70,
+    reg=0.05) to expose upper-bound nearest-neighbor temporal interpolation
+    of overlapping labels — distinct from the main pipeline's pooled
+    cross-sectional OLS/Ridge/Depth-2 GBDT models (which still show spurious
+    positive Sharpe under Naive K-Fold, albeit smaller in magnitude).
     """
     n_srs, p_srs, n_ics, p_ics = [], [], [], []
     for k in range(n_trials):
@@ -290,9 +314,14 @@ def run_leakage_experiment(
         n_ics.append(ni)
         p_ics.append(pi)
 
+    ddof = 1 if n_trials >= 2 else 0
     return {
         "naiveKFoldNoiseSharpe": round(float(np.mean(n_srs)), 4),
         "purgedWalkForwardNoiseSharpe": round(float(np.mean(p_srs)), 4),
         "naiveKFoldNoiseIC": round(float(np.mean(n_ics)), 4),
         "purgedWalkForwardNoiseIC": round(float(np.mean(p_ics)), 4),
+        "naiveKFoldNoiseSharpeStd": round(float(np.std(n_srs, ddof=ddof)), 4),
+        "purgedWalkForwardNoiseSharpeStd": round(float(np.std(p_srs, ddof=ddof)), 4),
+        "nTrials": int(n_trials),
+        "estimator": "per_asset_rbf_krr_gamma0.70_reg0.05",
     }

@@ -1,22 +1,38 @@
 import { useMemo, useState } from 'react';
 import { RefreshCw } from 'lucide-react';
 import { createRng, randn } from '../utils/seededRandom';
-import { maxDrawdownFromCumReturns, sharpeRatio } from '../utils/stats';
+import { maxDrawdownFromCumReturns, sharpeRatio, std } from '../utils/stats';
+
+const JUMP_STEP = 250;
+const JUMP_SIZE = 0.08;
+
+function updatePairPosition(pos: number, z: number, zEntry: number, zExit: number): number {
+  if (z > zEntry) return -1;
+  if (z < -zEntry) return 1;
+  if (pos === 1 && z >= -zExit) return 0;
+  if (pos === -1 && z <= zExit) return 0;
+  return pos;
+}
 
 export function OuKalmanSim() {
-  const [theta, setTheta] = useState(0.14);
-  const [betaDrift, setBetaDrift] = useState(0.014);
-  const [qNoise, setQNoise] = useState(0.0012);
-  const [zEntry, setZEntry] = useState(1.75);
+  const [kappa, setKappa] = useState(0.2);
+  const [betaDrift, setBetaDrift] = useState(0.0025);
+  const [logQ, setLogQ] = useState(-5.4); // Q_beta = 10^logQ (~4.0e-6)
+  const [zEntry, setZEntry] = useState(1.5);
   const [costBps, setCostBps] = useState(4);
+  const [includeJump, setIncludeJump] = useState(false);
   const [seed, setSeed] = useState(77);
+
+  const qNoise = Math.pow(10, logQ);
 
   const sim = useMemo(() => {
     const rng = createRng(seed);
     const T = 460;
     const calWindow = 120;
     const sigmaX = 0.015;
-    const sigmaS = 0.011;
+    const sigmaS = 0.02;
+    const phi = Math.exp(-kappa);
+    const ouInnovStd = sigmaS * Math.sqrt((1 - phi * phi) / Math.max(2 * kappa, 1e-8));
 
     const logX = new Array<number>(T);
     const logY = new Array<number>(T);
@@ -30,14 +46,14 @@ export function OuKalmanSim() {
 
     for (let t = 1; t < T; t++) {
       logX[t] = logX[t - 1] + sigmaX * randn(rng);
-      // Drifting hedge ratio with a mid-sample structural tilt
-      const regimeBump = t === 250 ? 0.14 : 0;
+      const regimeBump = includeJump && t === JUMP_STEP ? JUMP_SIZE : 0;
       trueBeta[t] = trueBeta[t - 1] + betaDrift * randn(rng) + regimeBump;
-      spread[t] = spread[t - 1] * (1 - theta) + sigmaS * randn(rng);
+      // Exact discrete-time OU transition (dt = 1 day): s_t = e^{-kappa} s_{t-1} + eta_t
+      spread[t] = phi * spread[t - 1] + ouInnovStd * randn(rng);
       logY[t] = 0.2 + trueBeta[t] * logX[t] + spread[t];
     }
 
-    // 1. Static OLS fitted on calibration window [0, calWindow)
+    // 1. Static OLS fitted strictly on calibration window [0, calWindow)
     let mx = 0;
     let my = 0;
     for (let t = 0; t < calWindow; t++) {
@@ -57,33 +73,30 @@ export function OuKalmanSim() {
 
     const olsResiduals = new Array<number>(T);
     let olsResSum = 0;
-    let olsResSq = 0;
     for (let t = 0; t < T; t++) {
       olsResiduals[t] = logY[t] - (olsAlpha + olsBeta * logX[t]);
-      if (t < calWindow) {
-        olsResSum += olsResiduals[t];
-        olsResSq += olsResiduals[t] * olsResiduals[t];
-      }
+      if (t < calWindow) olsResSum += olsResiduals[t];
     }
     const olsResMean = olsResSum / calWindow;
-    const olsResStd = Math.sqrt(Math.max(olsResSq / calWindow - olsResMean * olsResMean, 1e-8));
+    const olsResStd = Math.max(std(olsResiduals.slice(0, calWindow), 1), 1e-6);
     const olsZ = olsResiduals.map((e) => (e - olsResMean) / olsResStd);
 
-    // 2. Online 2D Kalman Filter: state = [alpha, beta]^T, obs = [1, logX[t]]
-    let aHat = olsAlpha;
-    let bHat = olsBeta;
-    let p00 = 0.05;
+    // 2. Strictly causal online 2D Kalman Filter: state = [alpha, beta]^T, H_t = [1, logX[t]]
+    // Neutral prior with diffuse diagonal covariance (zero look-ahead on [0, calWindow))
+    let aHat = 0;
+    let bHat = 1;
+    let p00 = 0.25;
     let p01 = 0;
-    let p11 = 0.05;
+    let p11 = 0.5;
     const R = sigmaS * sigmaS * 1.4;
-    const qAlpha = qNoise * 0.15;
+    const qAlpha = qNoise * 0.05;
     const qBeta = qNoise;
 
     const kalmanBeta = new Array<number>(T);
     const kalmanZ = new Array<number>(T);
 
     for (let t = 0; t < T; t++) {
-      // Predict covariance: P = P + Q
+      // Predict covariance: P_{t|t-1} = P_{t-1|t-1} + Q
       p00 += qAlpha;
       p11 += qBeta;
 
@@ -91,30 +104,43 @@ export function OuKalmanSim() {
       const yPred = aHat + bHat * x;
       const innov = logY[t] - yPred;
 
-      // S = H P H^T + R
+      // Innovation variance: S = H P H^T + R
       const S = p00 + 2 * x * p01 + x * x * p11 + R;
-      kalmanZ[t] = innov / Math.sqrt(Math.max(S, 1e-10));
+      kalmanZ[t] = innov / Math.sqrt(Math.max(S, 1e-12));
 
-      // Kalman Gain K = P H^T / S
+      // Kalman Gain: K = P H^T / S
       const k0 = (p00 + p01 * x) / S;
       const k1 = (p01 + p11 * x) / S;
 
-      // State update
+      // Posterior state update
       aHat += k0 * innov;
       bHat += k1 * innov;
       kalmanBeta[t] = bHat;
 
-      // Covariance update: P = (I - K H) P
-      const np00 = (1 - k0) * p00 - k0 * x * p01;
-      const np01 = (1 - k0) * p01 - k0 * x * p11;
-      const np11 = -k1 * p01 + (1 - k1 * x) * p11;
-      p00 = Math.max(np00, 1e-9);
-      p01 = np01;
-      p11 = Math.max(np11, 1e-9);
+      // Numerically stable symmetric Joseph-form covariance update:
+      // P = (I - K H) P (I - K H)^T + K R K^T
+      const a00 = 1 - k0;
+      const a01 = -k0 * x;
+      const a10 = -k1;
+      const a11 = 1 - k1 * x;
+
+      const ap00 = a00 * p00 + a01 * p01;
+      const ap01 = a00 * p01 + a01 * p11;
+      const ap10 = a10 * p00 + a11 * p01;
+      const ap11 = a10 * p01 + a11 * p11;
+
+      const np00 = ap00 * a00 + ap01 * a01 + R * k0 * k0;
+      const np01 = ap00 * a10 + ap01 * a11 + R * k0 * k1;
+      const np10 = ap10 * a00 + ap11 * a01 + R * k1 * k0;
+      const np11 = ap10 * a10 + ap11 * a11 + R * k1 * k1;
+
+      p00 = Math.max(np00, 0);
+      p01 = 0.5 * (np01 + np10);
+      p11 = Math.max(np11, 0);
     }
 
-    // 3. OOS Pair Trading Simulation (t >= calWindow)
-    const zExit = 0.35;
+    // 3. Strictly causal OOS Pair Trading Simulation (t >= calWindow)
+    const zExit = 0.25;
     const tc = costBps / 10000;
     const oosLen = T - calWindow;
     const kalmanRet: number[] = [];
@@ -124,44 +150,54 @@ export function OuKalmanSim() {
 
     let posK = 0;
     let posO = 0;
-    let cumK = 0;
-    let cumO = 0;
+    let wYk = 0;
+    let wXk = 0;
+    let wYo = 0;
+    let wXo = 0;
+    let eqK = 1;
+    let eqO = 1;
     let tradesK = 0;
 
     for (let t = calWindow; t < T; t++) {
       const dY = logY[t] - logY[t - 1];
       const dX = logX[t] - logX[t - 1];
 
-      // Realize P&L from previous day's position (zero look-ahead)
-      const rK = posK * (dY - kalmanBeta[t - 1] * dX) / (1 + Math.abs(kalmanBeta[t - 1]));
-      const rO = posO * (dY - olsBeta * dX) / (1 + Math.abs(olsBeta));
+      // Realize P&L from previous day's leg weights (zero look-ahead)
+      const rK = wYk * dY + wXk * dX;
+      const rO = wYo * dY + wXo * dX;
 
-      // Signal update at t
-      let nextPosK = posK;
-      if (kalmanZ[t] > zEntry) nextPosK = -1;
-      else if (kalmanZ[t] < -zEntry) nextPosK = 1;
-      else if (Math.abs(kalmanZ[t]) < zExit) nextPosK = 0;
+      // Signal update at t with zero-crossing exit and opposite-band flip
+      const nextPosK = updatePairPosition(posK, kalmanZ[t], zEntry, zExit);
+      const nextPosO = updatePairPosition(posO, olsZ[t], zEntry, zExit);
 
-      let nextPosO = posO;
-      if (olsZ[t] > zEntry) nextPosO = -1;
-      else if (olsZ[t] < -zEntry) nextPosO = 1;
-      else if (Math.abs(olsZ[t]) < zExit) nextPosO = 0;
+      // Unit-gross leg weights at close t (includes incremental beta-drift rebalancing)
+      const denomK = 1 + Math.abs(kalmanBeta[t]);
+      const nextWYk = nextPosK / denomK;
+      const nextWXk = (-nextPosK * kalmanBeta[t]) / denomK;
 
-      const costK = Math.abs(nextPosK - posK) * tc;
-      const costO = Math.abs(nextPosO - posO) * tc;
+      const denomO = 1 + Math.abs(olsBeta);
+      const nextWYo = nextPosO / denomO;
+      const nextWXo = (-nextPosO * olsBeta) / denomO;
+
+      const costK = (Math.abs(nextWYk - wYk) + Math.abs(nextWXk - wXk)) * tc;
+      const costO = (Math.abs(nextWYo - wYo) + Math.abs(nextWXo - wXo)) * tc;
       if (nextPosK !== posK) tradesK++;
 
       const netK = rK - costK;
       const netO = rO - costO;
       kalmanRet.push(netK);
       olsRet.push(netO);
-      cumK += netK;
-      cumO += netO;
-      kalmanCum.push(cumK);
-      olsCum.push(cumO);
+      eqK *= 1 + netK;
+      eqO *= 1 + netO;
+      kalmanCum.push(eqK - 1);
+      olsCum.push(eqO - 1);
 
       posK = nextPosK;
       posO = nextPosO;
+      wYk = nextWYk;
+      wXk = nextWXk;
+      wYo = nextWYo;
+      wXo = nextWXo;
     }
 
     // Beta tracking RMSE on OOS
@@ -190,7 +226,7 @@ export function OuKalmanSim() {
       rmseO: Math.sqrt(errO / oosLen),
       tradesK,
     };
-  }, [theta, betaDrift, qNoise, zEntry, costBps, seed]);
+  }, [kappa, betaDrift, qNoise, zEntry, costBps, includeJump, seed]);
 
   // Chart 1: Beta tracking
   const betaSvg = useMemo(() => {
@@ -259,29 +295,29 @@ export function OuKalmanSim() {
       <div className="sim-controls-grid">
         <div className="control-group">
           <div className="control-label-row">
-            <span>OU Mean Reversion (θ)</span>
-            <span className="control-value tabular-nums">{theta.toFixed(2)}</span>
+            <span>OU Mean Reversion (κ)</span>
+            <span className="control-value tabular-nums">{kappa.toFixed(2)} d⁻¹</span>
           </div>
           <input
             type="range"
             min={0.03}
             max={0.4}
             step={0.01}
-            value={theta}
-            onChange={(e) => setTheta(parseFloat(e.target.value))}
+            value={kappa}
+            onChange={(e) => setKappa(parseFloat(e.target.value))}
           />
         </div>
 
         <div className="control-group">
           <div className="control-label-row">
             <span>True β Drift Vol (σ_β)</span>
-            <span className="control-value tabular-nums">{betaDrift.toFixed(3)}</span>
+            <span className="control-value tabular-nums">{betaDrift.toFixed(4)}</span>
           </div>
           <input
             type="range"
             min={0}
-            max={0.035}
-            step={0.002}
+            max={0.012}
+            step={0.0005}
             value={betaDrift}
             onChange={(e) => setBetaDrift(parseFloat(e.target.value))}
           />
@@ -294,11 +330,11 @@ export function OuKalmanSim() {
           </div>
           <input
             type="range"
-            min={-4.5}
-            max={-2.0}
+            min={-6.5}
+            max={-3.5}
             step={0.1}
-            value={Math.log10(qNoise)}
-            onChange={(e) => setQNoise(Math.pow(10, parseFloat(e.target.value)))}
+            value={logQ}
+            onChange={(e) => setLogQ(parseFloat(e.target.value))}
           />
         </div>
 
@@ -332,7 +368,20 @@ export function OuKalmanSim() {
           />
         </div>
 
-        <div className="control-group" style={{ justifyContent: 'flex-end' }}>
+        <div className="control-group" style={{ justifyContent: 'space-between', gap: 8 }}>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={includeJump}
+            className="toggle-switch"
+            style={{ background: 'none', border: 'none', padding: 0, textAlign: 'left' }}
+            onClick={() => setIncludeJump((v) => !v)}
+          >
+            <span className={`toggle-pill ${includeJump ? 'on' : ''}`}>
+              <span className="toggle-knob" />
+            </span>
+            <span>Regime Jump at t={JUMP_STEP} (+{JUMP_SIZE.toFixed(2)})</span>
+          </button>
           <button type="button" className="btn btn-sm" onClick={() => setSeed((s) => s + 19)}>
             <RefreshCw size={14} /> New Pair Path (Seed {seed})
           </button>
@@ -346,7 +395,7 @@ export function OuKalmanSim() {
           <div className={`metric-value tabular-nums ${sim.sharpeK >= 1 ? 'text-emerald' : 'text-cyan'}`}>
             {sim.sharpeK.toFixed(2)}
           </div>
-          <div className="metric-sub">Half-life: {(Math.log(2) / Math.max(theta, 0.01)).toFixed(1)} days</div>
+          <div className="metric-sub">Half-life: {(Math.LN2 / Math.max(kappa, 1e-6)).toFixed(1)} days</div>
         </div>
         <div className="metric-card">
           <div className="metric-label">Static OLS OOS Sharpe</div>
@@ -417,6 +466,27 @@ export function OuKalmanSim() {
             />
             <polyline fill="none" stroke="var(--text-muted)" strokeWidth={1.6} points={betaSvg.truePoly} />
             <polyline fill="none" stroke="var(--chart-2)" strokeWidth={2} points={betaSvg.kalmanPoly} />
+            {includeJump && (
+              <g>
+                <line
+                  x1={betaSvg.xScale(JUMP_STEP)}
+                  x2={betaSvg.xScale(JUMP_STEP)}
+                  y1={betaSvg.pad.t}
+                  y2={betaSvg.pad.t + betaSvg.ph}
+                  stroke="var(--chart-5)"
+                  strokeDasharray="2 3"
+                  strokeOpacity={0.85}
+                />
+                <text
+                  x={betaSvg.xScale(JUMP_STEP) + 4}
+                  y={betaSvg.pad.t + betaSvg.ph - 5}
+                  fill="var(--chart-5)"
+                  className="chart-axis-text"
+                >
+                  +{JUMP_SIZE.toFixed(2)} jump
+                </text>
+              </g>
+            )}
             <text x={betaSvg.xScale(sim.calWindow) + 4} y={betaSvg.pad.t + 11} className="chart-axis-text">
               OOS →
             </text>
@@ -505,6 +575,27 @@ export function OuKalmanSim() {
             y2={pnlSvg.yScale(0)}
             className="chart-axis-line"
           />
+          {includeJump && JUMP_STEP >= sim.calWindow && (
+            <g>
+              <line
+                x1={pnlSvg.xScale(JUMP_STEP - sim.calWindow)}
+                x2={pnlSvg.xScale(JUMP_STEP - sim.calWindow)}
+                y1={pnlSvg.pad.t}
+                y2={pnlSvg.pad.t + pnlSvg.ph}
+                stroke="var(--chart-5)"
+                strokeDasharray="2 3"
+                strokeOpacity={0.75}
+              />
+              <text
+                x={pnlSvg.xScale(JUMP_STEP - sim.calWindow) + 4}
+                y={pnlSvg.pad.t + 11}
+                fill="var(--chart-5)"
+                className="chart-axis-text"
+              >
+                β jump (t={JUMP_STEP})
+              </text>
+            </g>
+          )}
           <polyline fill="none" stroke="var(--chart-5)" strokeWidth={1.8} strokeOpacity={0.85} points={pnlSvg.oPoly} />
           <polyline fill="none" stroke="var(--chart-3)" strokeWidth={2.2} points={pnlSvg.kPoly} />
         </svg>
