@@ -56,10 +56,22 @@ export function ModuleView({
     setCodeMode('starter');
   }, [module.id]);
 
+  const selectTab = (tab: ModuleTab) => {
+    setActiveTab(tab);
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   const copyText = (text: string, id: string) => {
-    navigator.clipboard?.writeText(text).catch(() => {});
-    setCopiedId(id);
-    window.setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1800);
+    if (!navigator.clipboard?.writeText) return;
+    navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        setCopiedId(id);
+        window.setTimeout(() => setCopiedId((cur) => (cur === id ? null : cur)), 1800);
+      })
+      .catch(() => {
+        // Clipboard unavailable or denied — do not show false confirmation
+      });
   };
 
   const answeredCount = module.quizzes.filter((q) => quizAnswers[q.id] !== undefined).length;
@@ -138,40 +150,48 @@ export function ModuleView({
       </section>
 
       {/* Module Tabs */}
-      <div className="tabs-bar" role="tablist">
+      <div className="tabs-bar" role="tablist" aria-label="Module sections">
         <button
+          id={`tab-${module.id}-theory`}
           type="button"
           role="tab"
           aria-selected={activeTab === 'theory'}
+          aria-controls={`panel-${module.id}-theory`}
           className={`tab-btn ${activeTab === 'theory' ? 'active' : ''}`}
-          onClick={() => setActiveTab('theory')}
+          onClick={() => selectTab('theory')}
         >
           <BookOpen size={15} /> Monograph ({module.sections.length})
         </button>
         <button
+          id={`tab-${module.id}-simulator`}
           type="button"
           role="tab"
           aria-selected={activeTab === 'simulator'}
+          aria-controls={`panel-${module.id}-simulator`}
           className={`tab-btn ${activeTab === 'simulator' ? 'active' : ''}`}
-          onClick={() => setActiveTab('simulator')}
+          onClick={() => selectTab('simulator')}
         >
           <Activity size={15} /> Live Simulator
         </button>
         <button
+          id={`tab-${module.id}-codelab`}
           type="button"
           role="tab"
           aria-selected={activeTab === 'codelab'}
+          aria-controls={`panel-${module.id}-codelab`}
           className={`tab-btn ${activeTab === 'codelab' ? 'active' : ''}`}
-          onClick={() => setActiveTab('codelab')}
+          onClick={() => selectTab('codelab')}
         >
           <Code2 size={15} /> Code Lab Workbench
         </button>
         <button
+          id={`tab-${module.id}-quiz`}
           type="button"
           role="tab"
           aria-selected={activeTab === 'quiz'}
+          aria-controls={`panel-${module.id}-quiz`}
           className={`tab-btn ${activeTab === 'quiz' ? 'active' : ''}`}
-          onClick={() => setActiveTab('quiz')}
+          onClick={() => selectTab('quiz')}
         >
           <HelpCircle size={15} /> Mastery Quiz ({correctCount}/{module.quizzes.length})
         </button>
@@ -179,7 +199,12 @@ export function ModuleView({
 
       {/* TAB 1: THEORY */}
       {activeTab === 'theory' && (
-        <div style={{ display: 'flex', flexDirection: 'column', gap: 22 }}>
+        <div
+          id={`panel-${module.id}-theory`}
+          role="tabpanel"
+          aria-labelledby={`tab-${module.id}-theory`}
+          style={{ display: 'flex', flexDirection: 'column', gap: 22 }}
+        >
           {module.sections.map((sec, idx) => (
             <article key={sec.id} className="card">
               <div className="card-header">
@@ -187,7 +212,7 @@ export function ModuleView({
                   <span className="badge badge-primary" style={{ marginRight: 4 }}>
                     {module.number}.{idx + 1}
                   </span>
-                  {sec.title}
+                  {sec.title.replace(/^\d+\.\d+\s+/, '')}
                 </h2>
               </div>
 
@@ -259,10 +284,10 @@ export function ModuleView({
                 Ready to test the theory interactively?
               </div>
               <div style={{ fontSize: 13.5, color: 'var(--text-secondary)' }}>
-                {module.simulatorBrief}
+                <MathMarkdown content={module.simulatorBrief} inline />
               </div>
             </div>
-            <button type="button" className="btn btn-primary" onClick={() => setActiveTab('simulator')}>
+            <button type="button" className="btn btn-primary" onClick={() => selectTab('simulator')}>
               <Activity size={15} /> Open Live Simulator
             </button>
           </div>
@@ -271,12 +296,23 @@ export function ModuleView({
 
       {/* TAB 2: LIVE SIMULATOR */}
       {activeTab === 'simulator' && (
-        <SimulatorHost simulatorId={module.simulatorId} brief={module.simulatorBrief} />
+        <div
+          id={`panel-${module.id}-simulator`}
+          role="tabpanel"
+          aria-labelledby={`tab-${module.id}-simulator`}
+        >
+          <SimulatorHost simulatorId={module.simulatorId} brief={module.simulatorBrief} />
+        </div>
       )}
 
       {/* TAB 3: CODE LAB WORKBENCH */}
       {activeTab === 'codelab' && (
-        <section className="card">
+        <section
+          id={`panel-${module.id}-codelab`}
+          role="tabpanel"
+          aria-labelledby={`tab-${module.id}-codelab`}
+          className="card"
+        >
           <div className="card-header" style={{ flexWrap: 'wrap' }}>
             <div>
               <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
@@ -389,7 +425,11 @@ export function ModuleView({
 
       {/* TAB 4: MASTERY QUIZ */}
       {activeTab === 'quiz' && (
-        <div>
+        <div
+          id={`panel-${module.id}-quiz`}
+          role="tabpanel"
+          aria-labelledby={`tab-${module.id}-quiz`}
+        >
           <div
             className="card"
             style={{
@@ -462,6 +502,8 @@ export function ModuleView({
                         key={optIdx}
                         type="button"
                         className={cls}
+                        disabled={isAnswered}
+                        aria-pressed={selected === optIdx}
                         onClick={() => onAnswerQuiz(q.id, optIdx)}
                       >
                         <span className="quiz-letter">{String.fromCharCode(65 + optIdx)}</span>

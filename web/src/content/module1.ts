@@ -10,12 +10,12 @@ export const module1: CourseModule = {
   estimatedHours: 5,
   measureTag: 'Both P & Q',
   simulatorId: 'stylized-facts',
-  simulatorBrief: String.raw`Compare synthetic Geometric Brownian Motion (GBM) against a realistic GARCH(1,1) + Student-$t$ + leverage return generator. Toggle fat-tail degrees of freedom $\nu$, volatility persistence $\alpha + \beta$, and leverage correlation $\rho$ to observe excess kurtosis, linear vs. absolute return autocorrelation ($\text{ACF}(r_t) \approx 0$ vs. $\text{ACF}(|r_t|) > 0$), and QQ-plot tail departures in real time.`,
+  simulatorBrief: String.raw`Simulate a symmetric GARCH(1,1) + Student-$t$ + Merton Poisson jump return generator and benchmark its tails against a Gaussian $\mathcal{N}(0,1)$. Adjust Student-$t$ degrees of freedom $\nu$, shock weight $\alpha$, persistence $\beta$ (clamped to $\alpha + \beta \le 0.985$), jump intensity $\lambda$, and horizon $T$ to inspect the $\pm 2\sigma_t$ volatility envelope, excess kurtosis, empirical vs. Gaussian $99\%$ VaR, $\log_{10}$ return density tails, and $\text{ACF}(r_t) \approx 0$ vs. $\text{ACF}(|r_t|) > 0$ with $95\%$ Bartlett bands.`,
   physicsBridge: {
     physicsConcept: 'Overdamped Langevin / Fokker-Planck Diffusion',
     physicsEquationLatex: String.raw`\frac{\partial p(x,t)}{\partial t} = -\frac{\partial}{\partial x}\left[A(x) p(x,t)\right] + \frac{1}{2}\frac{\partial^2}{\partial x^2}\left[D(x) p(x,t)\right]`,
     quantConcept: 'Geometric Brownian Motion & Conditional Heteroskedastic Log-Returns',
-    quantEquationLatex: String.raw`r_t = \ln\!\left(\frac{S_t}{S_{t-1}}\right) = \mu_t + \sigma_t \varepsilon_t, \qquad \sigma_t^2 = \omega + \alpha r_{t-1}^2 + \beta \sigma_{t-1}^2`,
+    quantEquationLatex: String.raw`r_t = \ln\!\left(\frac{S_t}{S_{t-1}}\right) = \mu_t + a_t, \quad a_t = \sigma_t \varepsilon_t, \quad \sigma_t^2 = \omega + \alpha a_{t-1}^2 + \beta \sigma_{t-1}^2`,
     whereAnalogyBreaks: String.raw`In thermal physics, the heat bath is stationary, ergodic, and indifferent to the Brownian particle. Financial markets are reflexive, non-stationary, and finite-liquidity systems: large price moves trigger margin calls, stop-losses, and volatility-targeting de-leveraging, producing power-law tails ($P(|r|>x)\sim x^{-\zeta}$, $\zeta \approx 3$), multi-scale volatility memory, and asymmetric crash dynamics (the leverage effect).`,
   },
   sections: [
@@ -30,13 +30,13 @@ Applying Ito's lemma to $f(S_t) = \ln S_t$ (with $f'(S) = 1/S$ and $f''(S) = -1/
 
 $$d(\ln S_t) = \left(\mu - \frac{1}{2}\sigma^2\right)dt + \sigma\,dW_t$$
 
-Notice the critical operational consequence for physicists entering quant research: the arithmetic mean drift $\mu$ is **not** the compound growth rate! Because $\mathbb{E}[e^{\sigma W_t}] = e^{\frac{1}{2}\sigma^2 t}$, a zero-arithmetic-drift volatile asset ($\mu = 0, \sigma > 0$) decays almost surely toward zero at median rate $-\frac{1}{2}\sigma^2 t$. This phenomenon—called **volatility drag**—is directly analogous to the difference between ensemble averages and time averages in non-ergodic multiplicative processes (Peters' ergodicity economics).
+Notice the critical operational consequence for physicists entering quant research: the arithmetic mean drift $\mu$ is **not** the compound growth rate! Because $\mathbb{E}[e^{\sigma W_t}] = e^{\frac{1}{2}\sigma^2 t}$, a zero-arithmetic-drift volatile asset ($\mu = 0, \sigma > 0$) decays almost surely toward zero with median log-return $-\frac{1}{2}\sigma^2 t$ (i.e., exponential median decay rate $-\frac{1}{2}\sigma^2$ per unit time, $\operatorname{Median}(S_t) = S_0 e^{-\frac{1}{2}\sigma^2 t}$). This phenomenon—called **volatility drag**—is directly analogous to the difference between ensemble averages and time averages in non-ergodic multiplicative processes (Peters' ergodicity economics).
 
 Over discrete sampling interval $\Delta t$ (e.g., $\Delta t = 1/252$ trading years for daily bars), log-returns $r_t = \ln(S_t / S_{t-\Delta t})$ are **time-additive**:
 
 $$r_{t_0 \to t_N} = \sum_{k=1}^{N} r_{t_k}$$
 
-Under independent increments, variance scales linearly with horizon ($\text{Var}(r_{k\Delta t}) = k\sigma^2\Delta t$), giving the square-root-of-time rule $\sigma_{\text{annual}} = \sqrt{252}\,\sigma_{\text{daily}}$. In real markets, deviations from $\sqrt{k}$ scaling—measured by the **Variance Ratio** $VR(k) = \frac{\text{Var}(r_{k\Delta t})}{k\,\text{Var}(r_{\Delta t})}$—immediately diagnose momentum ($VR(k) > 1$), mean-reversion ($VR(k) < 1$), or microstructure bid-ask bounce.`,
+Under uncorrelated, constant-variance (covariance-stationary) increments, variance scales linearly with horizon ($\text{Var}(r_{k\Delta t}) = k\sigma^2\Delta t$), giving the square-root-of-time rule $\sigma_{\text{annual}} = \sqrt{252}\,\sigma_{\text{daily}}$. In real markets, deviations from $\sqrt{k}$ scaling—measured by the **Variance Ratio** $VR(k) = \frac{\text{Var}(r_{k\Delta t})}{k\,\text{Var}(r_{\Delta t})}$—immediately diagnose momentum ($VR(k) > 1$), mean-reversion ($VR(k) < 1$), or microstructure bid-ask bounce.`,
       keyFormulas: [
         {
           label: 'Log-Return SDE (Ito Drift Correction)',
@@ -51,28 +51,33 @@ Under independent increments, variance scales linearly with horizon ($\text{Var}
       ],
       pitfallCallout: {
         title: 'Log-Returns Are Time-Additive, Simple Returns Are Cross-Sectionally Additive',
-        body: String.raw`A classic junior quant bug is computing portfolio returns as $\sum_i w_i \ln(S_{i,t}/S_{i,t-1})$. Because $\ln(\sum_i w_i e^{r_i}) \neq \sum_i w_i r_i$, **portfolio aggregation** across assets requires simple returns $R_{i,t} = S_{i,t}/S_{i,t-1} - 1$, whereas **time-series compounding** uses log-returns. The Jensen gap $\frac{1}{2}\left(\sum w_i \sigma_i^2 - w^\top \Sigma w\right)$ is the rebalancing bonus (diversification return).`,
+        body: String.raw`A classic junior quant bug is computing portfolio returns as $\sum_i w_i \ln(S_{i,t}/S_{i,t-1})$. Because $\ln(\sum_i w_i e^{r_i}) \neq \sum_i w_i r_i$ (for fully invested portfolios with $\sum_i w_i = 1$; long-short portfolios with $\sum_i w_i = 0$ require $1 + \sum_i w_i R_{i,t}$), **portfolio aggregation** across assets requires simple returns $R_{i,t} = S_{i,t}/S_{i,t-1} - 1$, whereas **time-series compounding** uses log-returns. For fully invested weights ($\sum_i w_i = 1$), the Fernholz excess growth rate (Jensen gap) $\frac{1}{2}\left(\sum_i w_i \sigma_i^2 - w^\top \Sigma w\right)$ is the continuous-time rebalancing bonus (diversification return).`,
       },
       pythonSnippet: {
         title: 'Computing Log vs. Simple Returns & Variance Ratio Diagnostics',
         code: `import numpy as np
 
 def variance_ratio(log_returns: np.ndarray, k: int) -> float:
-    """Lo-MacKinlay variance ratio VR(k) on a 1D array of log-returns."""
+    """Unbiased overlapping Lo-MacKinlay (1988) variance ratio VR(k)."""
     r = np.asarray(log_returns, dtype=float)
-    var_1 = np.var(r, ddof=1)
+    n = len(r)
+    if k < 1 or k >= n:
+        raise ValueError(f"k must satisfy 1 <= k < len(log_returns) ({n}), got {k}.")
+    mu = float(np.mean(r))
+    var_1 = float(np.sum((r - mu) ** 2) / (n - 1))
     # Overlapping k-period log-returns via cumulative sums
     csum = np.concatenate([[0.0], np.cumsum(r)])
     r_k = csum[k:] - csum[:-k]
-    var_k = np.var(r_k, ddof=1)
-    return float(var_k / (k * var_1))
+    m = k * (n - k + 1) * (1.0 - k / n)
+    var_k = float(np.sum((r_k - k * mu) ** 2) / m)
+    return float(var_k / var_1)
 
 rng = np.random.default_rng(42)
 gbm_rets = rng.normal(0.0003, 0.012, size=2520)
 print(f"GBM VR(5)  = {variance_ratio(gbm_rets, 5):.3f}")
 print(f"GBM VR(20) = {variance_ratio(gbm_rets, 20):.3f}")`,
         explanation:
-          'Uses cumulative sums to form exact multi-horizon log-returns in O(N) time and tests whether volatility scales as sqrt(k).',
+          'Uses cumulative sums in O(N) time with the exact Lo-MacKinlay unbiased overlapping denominator m = k(N - k + 1)(1 - k/N) and drift k * r_bar to avoid finite-sample downward bias.',
       },
     },
     {
@@ -92,17 +97,17 @@ print(f"GBM VR(20) = {variance_ratio(gbm_rets, 20):.3f}")`,
    $$dW_t^{\mathbb{Q}} = dW_t^{\mathbb{P}} + \lambda_t\,dt$$
    Crucially, the **diffusion coefficient $\sigma_t$ is invariant** under an equivalent change of measure! Only the drift changes. Why does $\mathbb{Q}$ exist? Because if you can dynamically replicate a derivative payoff via delta hedging (Module 2), the option's no-arbitrage price cannot depend on anyone's subjective forecast of $\mu_t$.
 
-A helpful physics analogy: $\mathbb{P}$ is like measuring the actual trajectory of particles in a tilted external potential $V(x)$ (you care deeply about the drift force $-\nabla V$). $\mathbb{Q}$ is like performing a **gauge transformation** (or moving to a co-moving reference frame) that eliminates the drift force completely so that pricing reduces to an unbiased expectation $\mathbb{E}^{\mathbb{Q}}[e^{-rT} \Phi(S_T)]$.`,
+A helpful physics analogy: $\mathbb{P}$ tracks particle trajectories in a tilted external potential $V(x)$ where the physical drift force matters directly. Moving to $\mathbb{Q}$ does **not** shift the sample paths (unlike a Galilean coordinate change) and does **not** set drift to zero on $S_t$—it shifts drift from $\mu_t$ to $r$ (removing excess drift on *discounted* prices $e^{-rt}S_t$) by exponentially reweighting the exact same sample paths, directly analogous to **importance sampling**, **Doob's $h$-transform**, or tilting a Euclidean path-integral action. Valid measure change requires $\mathbb{E}^{\mathbb{P}}[d\mathbb{Q}/d\mathbb{P}] = 1$ (guaranteed, e.g., by **Novikov's condition** $\mathbb{E}^{\mathbb{P}}[\exp(\frac{1}{2}\int_0^T \lambda_s^2\,ds)] < \infty$).`,
       keyFormulas: [
         {
           label: 'Girsanov Measure Change (Radon-Nikodym Derivative)',
           latex: String.raw`\left.\frac{d\mathbb{Q}}{d\mathbb{P}}\right|_{\mathcal{F}_T} = \exp\!\left(-\int_0^T \lambda_s\,dW_s^{\mathbb{P}} - \frac{1}{2}\int_0^T \lambda_s^2\,ds\right), \quad \lambda_s = \frac{\mu_s - r}{\sigma_s}`,
-          intuition: 'Reweights sample paths exponentially so that risky assets earn exactly the risk-free rate in expectation while preserving zero-probability sets and local volatility.',
+          intuition: String.raw`Under Novikov's condition ($\mathbb{E}^{\mathbb{P}}[\exp(\frac{1}{2}\int_0^T \lambda_s^2\,ds)] < \infty$), reweights sample paths exponentially so risky assets earn $r$ in expectation (zero excess drift on $e^{-rt}S_t$) while preserving null sets and diffusion $\sigma_t$.`,
         },
         {
-          label: 'Fundamental Theorem of Asset Pricing',
-          latex: String.raw`V_0 = \mathbb{E}^{\mathbb{Q}}\!\left[e^{-rT} V_T \mid \mathcal{F}_0\right] \quad \Longleftrightarrow \quad \text{No Free Lunch with Vanishing Risk (NFLVR)}`,
-          intuition: 'Absence of arbitrage is mathematically equivalent to the existence of at least one equivalent martingale measure Q.',
+          label: 'Fundamental Theorems of Asset Pricing (1st & 2nd FTAP)',
+          latex: String.raw`\exists\,\mathbb{Q}\sim\mathbb{P}\text{ (local/}\sigma\text{-martingale) with } V_0 = \mathbb{E}^{\mathbb{Q}}\!\left[e^{-rT} V_T \mid \mathcal{F}_0\right] \;\Longleftrightarrow\; \text{NFLVR}`,
+          intuition: String.raw`1st FTAP: No Free Lunch with Vanishing Risk is equivalent to the existence of at least one equivalent local/$\sigma$-martingale measure $\mathbb{Q}$. 2nd FTAP: $\mathbb{Q}$ is unique if and only if the market is complete (all payoffs replicable).`,
         },
       ],
       pitfallCallout: {
@@ -139,20 +144,20 @@ print(f"E_Q[S_T] = {E_Q_S:.2f} (theory {100*np.exp(r*T):.2f})")`,
 1. **Absence of Linear Autocorrelation:** For liquid assets at horizons from minutes to days, $\operatorname{Corr}(r_t, r_{t-\ell}) \approx 0$ for $\ell \ge 1$. Any strong linear autocorrelation would be trivially arbitraged away by market makers.
 2. **Heavy (Leptokurtic) Power-Law Tails:** Empirical excess kurtosis $\kappa_{\text{ex}} = \frac{\mathbb{E}[(r-\mu)^4]}{\sigma^4} - 3$ is typically between $5$ and $30$ for daily equities (Gaussian $= 0$). Extreme returns obey an **inverse cubic power law**:
    $$\mathbb{P}(|r_t| > x) \sim C\, x^{-\zeta}, \qquad \zeta \approx 3$$
-   A $6\sigma$ daily move happens roughly once every few years in real equity indices, whereas under a Gaussian it should occur once every $500{,}000{,}000$ years!
+   A $6\sigma$ daily move happens roughly once every few years in real equity indices, whereas under a Gaussian (two-sided $\mathbb{P}(|Z|>6) \approx 1.97 \times 10^{-9}$) it should occur once every **$\sim 507$ million trading days**—i.e., roughly once every **$2.01$ million trading years** at 252 trading days/year ($\sim 1.39$ million calendar years, or $\sim 4.02$ million trading years one-sided)!
 3. **Volatility Clustering (Long Memory in $|r_t|$ and $r_t^2$):** Although $\operatorname{ACF}(r_t, \ell) \approx 0$, the autocorrelation of *absolute* or *squared* returns is strongly positive and decays slowly like a power law $\ell^{-\gamma}$ ($\gamma \in [0.2, 0.4]$):
    $$\operatorname{Corr}(|r_t|, |r_{t-\ell}|) > 0 \quad \text{for } \ell = 1, 2, \dots, 50\text{+ days}$$
-   Bollerslev's **GARCH(1,1)** model captures the first-order dynamics:
-   $$\sigma_t^2 = \omega + \alpha r_{t-1}^2 + \beta \sigma_{t-1}^2, \qquad \alpha + \beta < 1$$
-   with unconditional variance $\bar{\sigma}^2 = \frac{\omega}{1 - \alpha - \beta}$ and volatility shock half-life $\tau_{1/2} = \frac{-\ln 2}{\ln(\alpha + \beta)}$.
+   Bollerslev's **GARCH(1,1)** model captures short- to medium-horizon clustering using **mean-centered** shocks $a_t = r_t - \mu_t = \sigma_t \varepsilon_t$ (with i.i.d. $\mathbb{E}[\varepsilon_t] = 0$, $\operatorname{Var}(\varepsilon_t) = 1$; when $\mu_t = 0$, $a_t = r_t$):
+   $$\sigma_t^2 = \omega + \alpha a_{t-1}^2 + \beta \sigma_{t-1}^2, \qquad \omega > 0,\; \alpha \ge 0,\; \beta \ge 0,\; \alpha + \beta < 1$$
+   with unconditional variance $\bar{\sigma}^2 = \frac{\omega}{1 - \alpha - \beta}$ and conditional **variance** ($\sigma_t^2$) shock half-life $\tau_{1/2} = \frac{-\ln 2}{\ln(\alpha + \beta)}$. Unlike empirical power-law memory, GARCH(1,1) autocorrelation decays **exponentially** as $(\alpha + \beta)^\ell$.
 4. **The Leverage Effect (Return-Volatility Asymmetry):** Negative equity returns are strongly correlated with *future* increases in volatility:
    $$\operatorname{Corr}(r_t, \sigma_{t+\ell}^2) < 0 \quad \text{for } \ell > 0$$
-   Economically, falling equity value increases a firm's debt-to-equity leverage and triggers risk-off forced selling. Asymmetric models like **GJR-GARCH** or **EGARCH** add an indicator $\mathbb{I}(r_{t-1} < 0)$ to capture this asymmetry.`,
+   Economically, falling equity value increases a firm's debt-to-equity leverage and triggers risk-off forced selling. Asymmetric models like **GJR-GARCH** or **EGARCH** add an indicator $\mathbb{I}(a_{t-1} < 0)$ to capture this asymmetry.`,
       keyFormulas: [
         {
           label: 'GARCH(1,1) Conditional Variance & Persistence',
-          latex: String.raw`\sigma_t^2 = \omega + \alpha r_{t-1}^2 + \beta \sigma_{t-1}^2, \qquad \bar{\sigma}^2 = \frac{\omega}{1 - \alpha - \beta}`,
-          intuition: 'Today is turbulent if yesterday had a large squared shock (alpha) or already had high variance (beta); alpha + beta near 0.97 means volatility regimes persist for weeks.',
+          latex: String.raw`a_t = r_t - \mu_t = \sigma_t \varepsilon_t, \quad \sigma_t^2 = \omega + \alpha a_{t-1}^2 + \beta \sigma_{t-1}^2, \quad \bar{\sigma}^2 = \frac{\omega}{1 - \alpha - \beta}`,
+          intuition: String.raw`Assumes $\mathbb{E}[\varepsilon_t]=0$, $\operatorname{Var}(\varepsilon_t)=1$, $\omega > 0$, $\alpha,\beta \ge 0$, and $\alpha+\beta < 1$ (for $\mu_t = 0$, $a_{t-1} = r_{t-1}$). Today is turbulent after a large demeaned shock ($\alpha$) or high prior variance ($\beta$); $\alpha+\beta \approx 0.97$ gives multi-week exponential decay.`,
         },
         {
           label: 'Student-t Excess Kurtosis',
@@ -161,8 +166,8 @@ print(f"E_Q[S_T] = {E_Q_S:.2f} (theory {100*np.exp(r*T):.2f})")`,
         },
         {
           label: 'Hill Tail-Index Estimator',
-          latex: String.raw`\hat{\zeta}_{\text{Hill}} = \left(\frac{1}{k}\sum_{i=1}^{k} \ln\frac{|r|_{(i)}}{|r|_{(k+1)}}\right)^{-1}`,
-          intuition: 'Estimates the power-law tail exponent zeta from the k largest order statistics; values near 3 confirm the inverse cubic law and warn that sample fourth moments may be unstable.',
+          latex: String.raw`\hat{\zeta}_{\text{Hill}} = \left(\frac{1}{k}\sum_{i=1}^{k} \ln\frac{|r|_{(i)}}{|r|_{(k+1)}}\right)^{-1}, \qquad |r|_{(1)} \ge |r|_{(2)} \ge \dots \ge |r|_{(k+1)} > 0`,
+          intuition: 'Uses descending order statistics (the k largest magnitudes above threshold |r|_{(k+1)}, typically after demeaning) to estimate power-law exponent zeta; values near 3 warn that fourth moments may be unstable.',
         },
       ],
       pitfallCallout: {
@@ -179,27 +184,31 @@ def sample_acf(x: np.ndarray, max_lag: int = 10) -> np.ndarray:
     return np.array([np.dot(x[lag:], x[:-lag]) / denom for lag in range(1, max_lag + 1)])
 
 def leverage_corr(r: np.ndarray, lag: int = 1) -> float:
-    """Corr(r_t, r_{t+lag}^2): negative values indicate the leverage effect."""
-    return float(np.corrcoef(r[:-lag], r[lag:]**2)[0, 1])
+    """Corr(a_t, a_{t+lag}^2) on demeaned returns: negative values indicate leverage."""
+    a = r - np.mean(r)
+    return float(np.corrcoef(a[:-lag], a[lag:] ** 2)[0, 1])
 
-# Simulate asymmetric GJR-GARCH(1,1) with Student-t(6) shocks
-rng = np.random.default_rng(123)
-n = 3000
+# Simulate zero-mean asymmetric GJR-GARCH(1,1) with unit-variance Student-t(6) shocks
+# (n=5000 stabilizes noisy sample leverage correlations under heavy-tailed df=6 shocks)
+rng = np.random.default_rng(42)
+n = 5000
 omega, alpha, gamma, beta = 2e-6, 0.04, 0.09, 0.88
-r = np.zeros(n)
-sig2 = np.full(n, omega / (1 - alpha - 0.5 * gamma - beta))
+r = np.empty(n)
+sig2 = np.full(n, omega / (1.0 - alpha - 0.5 * gamma - beta))
 z = rng.standard_t(df=6, size=n) * np.sqrt((6 - 2) / 6)  # unit variance
+r[0] = np.sqrt(sig2[0]) * z[0]
 
 for t in range(1, n):
-    neg = 1.0 if r[t - 1] < 0 else 0.0
-    sig2[t] = omega + (alpha + gamma * neg) * r[t - 1]**2 + beta * sig2[t - 1]
+    neg = 1.0 if r[t - 1] < 0.0 else 0.0
+    sig2[t] = omega + (alpha + gamma * neg) * r[t - 1] ** 2 + beta * sig2[t - 1]
     r[t] = np.sqrt(sig2[t]) * z[t]
 
+lev_1_5 = [leverage_corr(r, lag) for lag in range(1, 6)]
 print("ACF(r)[1..5]  :", np.round(sample_acf(r, 5), 3))
 print("ACF(|r|)[1..5]:", np.round(sample_acf(np.abs(r), 5), 3))
-print("Leverage lag 1:", round(leverage_corr(r, 1), 3))`,
+print(f"Leverage lag 1: {lev_1_5[0]:+.3f} (mean lags 1..5: {np.mean(lev_1_5):+.3f})")`,
         explanation:
-          'Simulates a GJR-GARCH(1,1) process with unit-variance Student-t innovations and verifies zero linear ACF, persistent positive ACF(|r|), and negative return-to-future-variance leverage correlation.',
+          'Simulates a zero-mean GJR-GARCH(1,1) process (initializing r[0] from the stationary variance) with unit-variance Student-t(6) innovations over n = 5,000 bars and verifies near-zero linear ACF, persistent positive ACF(|r|), and clearly negative leverage correlation.',
       },
     },
     {
@@ -210,13 +219,13 @@ print("Leverage lag 1:", round(leverage_corr(r, 1), 3))`,
 **1. Roll's Bid-Ask Bounce Model (1984):**
 Suppose the latent "efficient" mid-price follows a random walk $m_t = m_{t-1} + u_t$ with $\operatorname{Var}(u_t) = \sigma_u^2$, but observed transaction prices bounce randomly between the bid and ask separated by spread $s$:
 
-$$p_t = m_t + \frac{s}{2} q_t, \qquad q_t \in \{-1, +1\} \text{ i.i.d.}$$
+$$p_t = m_t + \frac{s}{2} q_t, \qquad q_t \in \{-1, +1\} \text{ i.i.d. with } \mathbb{P}(q_t = +1) = \mathbb{P}(q_t = -1) = \frac{1}{2}, \; q_t \perp u_{t'}$$
 
-Then observed price changes $\Delta p_t = u_t + \frac{s}{2}(q_t - q_{t-1})$ have **negative first-order autocovariance**:
+Then observed price changes $\Delta p_t = u_t + \frac{s}{2}(q_t - q_{t-1})$ have **negative first-order autocovariance** (since $\operatorname{Var}(q_t) = 1$):
 
 $$\operatorname{Cov}(\Delta p_t, \Delta p_{t-1}) = -\frac{s^2}{4} \implies \hat{s}_{\text{Roll}} = 2\sqrt{-\operatorname{Cov}(\Delta p_t, \Delta p_{t-1})}$$
 
-Moreover, naive **Realized Variance** $RV = \sum_{i=1}^M (\Delta p_i)^2$ becomes severely upward biased as sampling frequency $M \to \infty$, because the microstructure noise variance $M \cdot \frac{s^2}{2}$ diverges while the true integrated variance $\int_0^T \sigma_t^2 dt$ stays finite! This produces the classic **volatility signature plot**, where $RV$ explodes at 1-second sampling and stabilizes around 5-minute bars (or requires two-scale / realized kernel estimators).
+Moreover, naive **Realized Variance** $RV = \sum_{i=1}^M (\Delta p_i)^2$ becomes severely upward biased as sampling frequency $M \to \infty$, because the microstructure noise variance $2M\sigma_\eta^2 = M \cdot \frac{s^2}{2}$ (where $\eta_i = \frac{s}{2}q_i$ has variance $\sigma_\eta^2 = s^2/4$) diverges while the true integrated variance stays finite! (In dollar-price units, $\sigma_t$ is arithmetic dollar volatility and $s$ is the dollar spread; in log-price units $p_t = \ln P_t$, $\sigma_t$ is return volatility and $s$ is the relative spread.) This produces the classic **volatility signature plot**, where $RV$ explodes at 1-second sampling and stabilizes around 5-minute bars (or requires two-scale / realized kernel estimators).
 
 **2. The Epps Effect (1979):**
 Empirical correlations $\hat{\rho}_{ij}(\Delta t)$ between two stocks drop systematically toward zero as the sampling interval $\Delta t$ shrinks below a few minutes. Why? Asynchronous trading and finite information-propagation latency mean that when Stock A moves at $t$, Stock B's reaction arrives at $t + \tau$ ($\tau \sim 100\text{ ms}$ to $30\text{ s}$). Synchronous correlation misses this lead-lag cross-covariance; Hayashi-Yoshida estimators recover the true integrated covariance without artificial grid interpolation.`,
@@ -224,12 +233,12 @@ Empirical correlations $\hat{\rho}_{ij}(\Delta t)$ between two stocks drop syste
         {
           label: 'Roll Effective Spread Estimator',
           latex: String.raw`\hat{s}_{\text{Roll}} = 2\sqrt{\max\!\left(0, -\operatorname{Cov}(\Delta p_t, \Delta p_{t-1})\right)}`,
-          intuition: 'Measures the hidden transaction cost purely from the negative lag-1 bounce in trade prices, without even needing order-book quotes.',
+          intuition: 'Measures the hidden transaction cost purely from the negative lag-1 bounce in trade prices (dollar spread for raw prices, relative spread for log-prices), without needing order-book quotes.',
         },
         {
           label: 'Microstructure-Contaminated Realized Variance',
-          latex: String.raw`\mathbb{E}\!\left[\sum_{i=1}^{M} (\Delta p_i)^2\right] = \int_0^T \sigma_t^2\,dt + 2M\sigma_\eta^2`,
-          intuition: 'Sampling faster does not reduce variance error forever—noise variance scales linearly with observation count M, creating a bias-variance trade-off.',
+          latex: String.raw`\mathbb{E}\!\left[\sum_{i=1}^{M} (\Delta p_i)^2\right] = \mathbb{E}\!\left[\int_0^T \sigma_t^2\,dt\right] + 2M\sigma_\eta^2, \qquad \sigma_\eta^2 = \frac{s^2}{4}\text{ (Roll)}`,
+          intuition: 'Assuming zero drift and i.i.d. noise eta_i with variance sigma_eta^2 (in matching log- or dollar-price units), sampling faster adds noise variance linearly in observation count M, creating a bias-variance trade-off.',
         },
       ],
       pitfallCallout: {
@@ -281,7 +290,7 @@ print(f"True spread = {spread:.3f}, Roll estimate = {roll_spread:.4f}")`,
     {
       id: 'm1-q2',
       difficulty: 'Derivation',
-      prompt: String.raw`In a stationary GARCH(1,1) model $\sigma_t^2 = \omega + \alpha r_{t-1}^2 + \beta \sigma_{t-1}^2$ with $\omega = 2\times 10^{-6}$, $\alpha = 0.08$, and $\beta = 0.90$, what is the unconditional annualized volatility (assuming 252 trading days/year) and the approximate volatility shock half-life?`,
+      prompt: String.raw`In a zero-mean stationary GARCH(1,1) model $r_t = \sigma_t \varepsilon_t$ ($\mathbb{E}[\varepsilon_t]=0, \operatorname{Var}(\varepsilon_t)=1$) with $\sigma_t^2 = \omega + \alpha r_{t-1}^2 + \beta \sigma_{t-1}^2$, $\omega = 2\times 10^{-6}$, $\alpha = 0.08$, and $\beta = 0.90$, what is the unconditional annualized volatility (assuming 252 trading days/year) and the approximate conditional variance shock half-life?`,
       options: [
         String.raw`Annualized vol $\approx 15.87\%$, half-life $\approx 34.3$ days`,
         String.raw`Annualized vol $\approx 10.00\%$, half-life $\approx 6.9$ days`,
@@ -321,76 +330,155 @@ print(f"True spread = {spread:.3f}, Roll estimate = {roll_spread:.4f}")`,
   codeLab: {
     id: 'm1-lab-stylized-facts',
     title: 'Implement Empirical Stylized-Facts Diagnostics & Hill Tail Estimator',
-    repoPath: 'quantlab/data/synthetic_market.py',
+    repoPath: 'quantlab/core/stochastic.py',
     objective:
-      'Write a clean diagnostic function that computes annualized volatility, excess kurtosis, lag-1 return ACF, lag-1 absolute-return ACF, leverage correlation, and the Hill tail-index estimator on synthetic GARCH + fat-tail returns.',
+      'Implement `fit_student_t_tail` and `stylized_facts_report` matching the exact API of `quantlab/core/stochastic.py` (which holds the pre-built reference implementation; `quantlab/data/synthetic_market.py` contains the return generators). Replace the functions in `quantlab/core/stochastic.py` with your own code and run `TestDataAndStylizedFacts` (use `py -3` on Windows) to verify your implementation directly.',
     starterCode: `import numpy as np
+from scipy import stats
 
 
-def compute_stylized_facts(returns: np.ndarray, tail_fraction: float = 0.05) -> dict[str, float]:
-    """Compute core empirical stylized facts on a 1D array of daily log-returns."""
-    r = np.asarray(returns, dtype=float)
-    # TODO 1: Annualized volatility (sqrt(252) * std with ddof=1)
-    ann_vol = 0.0
+def fit_student_t_tail(
+    returns: np.ndarray,
+    tail_fraction: float = 0.05,
+) -> dict[str, float]:
+    """Estimate Student-t MLE (nu, loc, scale) and mean-centered Hill tail indices."""
+    r = np.asarray(returns, dtype=np.float64)
+    r = r[np.isfinite(r)]
+    # TODO 1: Fit Student-t MLE via stats.t.fit(r) -> (nu, loc, scale)
+    # TODO 2: Implement guarded _hill(pos_vals) on descending order statistics
+    #         k = min(max(5, int(np.floor(tail_fraction * pos_vals.size))), pos_vals.size - 1)
+    #         Return nan when pos_vals.size < 10, threshold <= 0, or mean_log <= 0
+    # TODO 3: Compute hill_alpha_upper, hill_alpha_lower, hill_alpha on centered = r - mean(r)
+    raise NotImplementedError("Implement fit_student_t_tail matching quantlab/core/stochastic.py")
 
-    # TODO 2: Excess kurtosis: E[(r - mean)^4] / std^4 - 3
-    excess_kurtosis = 0.0
 
-    # TODO 3: Lag-1 autocorrelation of r and of |r|
-    acf_r_lag1 = 0.0
-    acf_abs_r_lag1 = 0.0
-
-    # TODO 4: Leverage correlation Corr(r_t, r_{t+1}^2)
-    leverage_lag1 = 0.0
-
-    # TODO 5: Hill tail index on top k = max(10, int(tail_fraction * len(r))) |r| values
-    hill_alpha = 0.0
-
-    return {
-        "ann_vol": ann_vol,
-        "excess_kurtosis": excess_kurtosis,
-        "acf_r_lag1": acf_r_lag1,
-        "acf_abs_r_lag1": acf_abs_r_lag1,
-        "leverage_lag1": leverage_lag1,
-        "hill_alpha": hill_alpha,
-    }
+def stylized_facts_report(returns: np.ndarray, max_lag: int = 20) -> dict[str, object]:
+    """Compute stylized-facts diagnostics matching quantlab.core.stochastic.stylized_facts_report."""
+    # TODO: Return dict with keys:
+    #   'n_obs', 'mean', 'std' (ddof=1), 'skewness' (bias=False),
+    #   'excess_kurtosis' (Fisher, bias=False), 'student_t_nu', 'hill_alpha',
+    #   'mean_ret_acf_1_10', 'mean_abs_acf_1_10', 'mean_leverage_1_5',
+    #   'volatility_clustering', 'leverage'
+    raise NotImplementedError("Implement stylized_facts_report matching quantlab/core/stochastic.py")
 `,
     solutionCode: `import numpy as np
+from scipy import stats
 
 
-def compute_stylized_facts(returns: np.ndarray, tail_fraction: float = 0.05) -> dict[str, float]:
-    """Compute core empirical stylized facts on a 1D array of daily log-returns."""
-    r = np.asarray(returns, dtype=float)
-    mu = float(np.mean(r))
-    centered = r - mu
-    std = float(np.std(r, ddof=1))
-    ann_vol = float(std * np.sqrt(252.0))
+def excess_kurtosis(returns: np.ndarray) -> float:
+    """Compute unbiased sample Fisher excess kurtosis (0 for Gaussian)."""
+    return float(stats.kurtosis(np.asarray(returns, dtype=np.float64), fisher=True, bias=False))
 
-    m4 = float(np.mean(centered**4))
-    m2 = float(np.mean(centered**2))
-    excess_kurtosis = float(m4 / (m2**2) - 3.0)
 
-    acf_r_lag1 = float(np.corrcoef(r[:-1], r[1:])[0, 1])
-    abs_r = np.abs(r)
-    acf_abs_r_lag1 = float(np.corrcoef(abs_r[:-1], abs_r[1:])[0, 1])
-    leverage_lag1 = float(np.corrcoef(r[:-1], r[1:] ** 2)[0, 1])
+def autocorrelation(x: np.ndarray, max_lag: int = 20) -> np.ndarray:
+    """Sample autocorrelation for lags 1..max_lag."""
+    arr = np.asarray(x, dtype=np.float64)
+    xc = arr - np.mean(arr)
+    denom = float(np.dot(xc, xc))
+    if denom <= 0.0:
+        return np.zeros(max_lag, dtype=np.float64)
+    return np.array([float(np.dot(xc[:-lag], xc[lag:]) / denom) for lag in range(1, max_lag + 1)])
 
-    sorted_abs = np.sort(abs_r)[::-1]
-    k = max(10, int(tail_fraction * len(r)))
-    k = min(k, len(r) - 2)
-    threshold = max(sorted_abs[k], 1e-12)
-    hill_alpha = float(1.0 / np.mean(np.log(sorted_abs[:k] / threshold)))
 
+def fit_student_t_tail(
+    returns: np.ndarray,
+    tail_fraction: float = 0.05,
+) -> dict[str, float]:
+    """Estimate Student-t MLE and mean-centered Hill tail indices (with constant/zero guards)."""
+    r = np.asarray(returns, dtype=np.float64)
+    r = r[np.isfinite(r)]
+    nu, loc, scale = stats.t.fit(r)
+
+    def _hill(pos_vals: np.ndarray) -> float:
+        pos_vals = pos_vals[pos_vals > 0.0]
+        if pos_vals.size < 10:
+            return float("nan")
+        k = max(5, int(np.floor(tail_fraction * pos_vals.size)))
+        k = min(k, pos_vals.size - 1)
+        sorted_desc = np.sort(pos_vals)[::-1]
+        threshold = sorted_desc[k]
+        if threshold <= 0.0:
+            return float("nan")
+        mean_log = float(np.mean(np.log(sorted_desc[:k] / threshold)))
+        return float(1.0 / mean_log) if mean_log > 0.0 else float("nan")
+
+    centered = r - np.mean(r)
     return {
-        "ann_vol": ann_vol,
-        "excess_kurtosis": excess_kurtosis,
-        "acf_r_lag1": acf_r_lag1,
-        "acf_abs_r_lag1": acf_abs_r_lag1,
-        "leverage_lag1": leverage_lag1,
-        "hill_alpha": hill_alpha,
+        "nu": float(nu),
+        "loc": float(loc),
+        "scale": float(scale),
+        "hill_alpha_upper": _hill(centered[centered > 0.0]),
+        "hill_alpha_lower": _hill(-centered[centered < 0.0]),
+        "hill_alpha": _hill(np.abs(centered)),
     }
+
+
+def leverage_effect(returns: np.ndarray, max_lag: int = 10) -> dict[str, object]:
+    """Compute empirical leverage correlation L(tau) = Corr(r_t - mean, (r_{t+tau} - mean)^2)."""
+    r = np.asarray(returns, dtype=np.float64)
+    r_c = r - np.mean(r)
+    r2 = r_c**2
+    n = r.size
+    lags = np.arange(1, max_lag + 1)
+    corr_vals = np.empty(max_lag, dtype=np.float64)
+    bouchaud_vals = np.empty(max_lag, dtype=np.float64)
+    var2 = float(np.mean(r2)) ** 2
+    for idx, lag in enumerate(lags):
+        a, b = r_c[: n - lag], r2[lag:]
+        sa, sb = np.std(a), np.std(b)
+        corr_vals[idx] = float(np.mean((a - np.mean(a)) * (b - np.mean(b))) / (sa * sb)) if (sa > 0 and sb > 0) else 0.0
+        bouchaud_vals[idx] = float(np.mean(a * b) / var2) if var2 > 0.0 else 0.0
+    k = min(5, max_lag)
+    return {
+        "lags": lags,
+        "leverage_corr": corr_vals,
+        "bouchaud_leverage": bouchaud_vals,
+        "mean_leverage_1_5": float(np.mean(corr_vals[:k])),
+    }
+
+
+def stylized_facts_report(returns: np.ndarray, max_lag: int = 20) -> dict[str, object]:
+    """Compute stylized-facts diagnostics matching quantlab.core.stochastic.stylized_facts_report."""
+    r = np.asarray(returns, dtype=np.float64)
+    tail = fit_student_t_tail(r)
+    ret_acf = autocorrelation(r, max_lag=max_lag)
+    abs_acf = autocorrelation(np.abs(r), max_lag=max_lag)
+    sq_acf = autocorrelation(r**2, max_lag=max_lag)
+    k = min(10, max_lag)
+    vc = {
+        "lags": np.arange(1, max_lag + 1),
+        "return_acf": ret_acf,
+        "abs_return_acf": abs_acf,
+        "sq_return_acf": sq_acf,
+        "mean_ret_acf_1_10": float(np.mean(ret_acf[:k])),
+        "mean_abs_acf_1_10": float(np.mean(abs_acf[:k])),
+        "mean_sq_acf_1_10": float(np.mean(sq_acf[:k])),
+    }
+    lev = leverage_effect(r, max_lag=min(10, max_lag))
+    return {
+        "n_obs": int(r.size),
+        "mean": float(np.mean(r)),
+        "std": float(np.std(r, ddof=1)),
+        "skewness": float(stats.skew(r, bias=False)),
+        "excess_kurtosis": excess_kurtosis(r),
+        "student_t_nu": tail["nu"],
+        "hill_alpha": tail["hill_alpha"],
+        "mean_ret_acf_1_10": vc["mean_ret_acf_1_10"],
+        "mean_abs_acf_1_10": vc["mean_abs_acf_1_10"],
+        "mean_leverage_1_5": lev["mean_leverage_1_5"],
+        "volatility_clustering": vc,
+        "leverage": lev,
+    }
+
+
+if __name__ == "__main__":
+    from quantlab.data.synthetic_market import simulate_garch_student_t
+
+    sim = simulate_garch_student_t(n_steps=3000, df=5.0, gamma=0.08, seed=42)
+    rep = stylized_facts_report(sim["returns"])
+    print(f"kurt={rep['excess_kurtosis']:.2f}, nu={rep['student_t_nu']:.2f}, hill={rep['hill_alpha']:.2f}, lev1_5={rep['mean_leverage_1_5']:+.4f}")
 `,
-    mathHintLatex: String.raw`\hat{\zeta}_{\text{Hill}} = \left[\frac{1}{k}\sum_{i=1}^{k}\ln\frac{|r|_{(i)}}{|r|_{(k+1)}}\right]^{-1}, \qquad \kappa_{\text{ex}} = \frac{\frac{1}{N}\sum (r_t - \bar{r})^4}{\left(\frac{1}{N}\sum (r_t - \bar{r})^2\right)^2} - 3`,
+    mathHintLatex: String.raw`\hat{\zeta}_{\text{Hill}} = \left[\frac{1}{k}\sum_{i=1}^{k}\ln\frac{a_{(i)}}{a_{(k+1)}}\right]^{-1},\; a_t = |r_t - \bar{r}|,\; a_{(1)} \ge \dots \ge a_{(k+1)} > 0, \quad L(\ell) = \operatorname{Corr}\!\left(r_t - \bar{r},\, (r_{t+\ell} - \bar{r})^2\right)`,
     verificationCommand: String.raw`python -m unittest quantlab.tests.test_projects.TestDataAndStylizedFacts -v`,
   },
 };

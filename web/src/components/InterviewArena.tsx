@@ -29,11 +29,18 @@ export function InterviewArena({
   const [revealedHints, setRevealedHints] = useState<Record<string, boolean>>({});
   const [revealedSolutions, setRevealedSolutions] = useState<Record<string, boolean>>({});
 
+  const validMasteredSet = useMemo(() => {
+    const activeIds = new Set(problems.map((p) => p.id));
+    return new Set(masteredIds.filter((id) => activeIds.has(id)));
+  }, [problems, masteredIds]);
+
+  const validMasteredCount = validMasteredSet.size;
+
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return problems.filter((p) => {
       if (selectedCategory !== 'All' && p.category !== selectedCategory) return false;
-      const isMastered = masteredIds.includes(p.id);
+      const isMastered = validMasteredSet.has(p.id);
       if (statusFilter === 'todo' && isMastered) return false;
       if (statusFilter === 'mastered' && !isMastered) return false;
       if (
@@ -47,10 +54,10 @@ export function InterviewArena({
       }
       return true;
     });
-  }, [problems, selectedCategory, statusFilter, query, masteredIds]);
+  }, [problems, selectedCategory, statusFilter, query, validMasteredSet]);
 
   const masteredPct =
-    problems.length > 0 ? Math.round((masteredIds.length / problems.length) * 100) : 0;
+    problems.length > 0 ? Math.round((validMasteredCount / problems.length) * 100) : 0;
 
   return (
     <div>
@@ -60,7 +67,7 @@ export function InterviewArena({
             <Award size={12} /> QR INTERVIEW ARENA
           </span>
           <span className="badge badge-emerald">
-            {masteredIds.length} / {problems.length} Mastered ({masteredPct}%)
+            {validMasteredCount} / {problems.length} Mastered ({masteredPct}%)
           </span>
         </div>
         <h1 className="page-title">Quantitative Researcher Interview Bank</h1>
@@ -79,13 +86,13 @@ export function InterviewArena({
         </div>
         <div className="metric-card">
           <div className="metric-label">Mastered</div>
-          <div className="metric-value tabular-nums text-emerald">{masteredIds.length}</div>
+          <div className="metric-value tabular-nums text-emerald">{validMasteredCount}</div>
           <div className="metric-sub">{masteredPct}% readiness</div>
         </div>
         <div className="metric-card">
           <div className="metric-label">Remaining</div>
           <div className="metric-value tabular-nums text-amber">
-            {Math.max(0, problems.length - masteredIds.length)}
+            {Math.max(0, problems.length - validMasteredCount)}
           </div>
           <div className="metric-sub">Saved in browser storage</div>
         </div>
@@ -141,6 +148,7 @@ export function InterviewArena({
             type="text"
             className="search-input"
             style={{ paddingLeft: 30 }}
+            aria-label="Filter interview problems by topic, firm, or keyword"
             placeholder="Filter by topic, firm, keyword..."
             value={query}
             onChange={(e) => setQuery(e.target.value)}
@@ -156,7 +164,7 @@ export function InterviewArena({
       ) : (
         <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
           {filtered.map((p, idx) => {
-            const isMastered = masteredIds.includes(p.id);
+            const isMastered = validMasteredSet.has(p.id);
             const showHint = !!revealedHints[p.id];
             const showSol = !!revealedSolutions[p.id];
 

@@ -16,7 +16,7 @@ $$\mathbb{E}[S_t^p] = \exp\!\left(p\left(\mu - \frac{1}{2}\sigma^2\right)t + \fr
 $$d(S_t^p) = \left[p\mu + \frac{1}{2}p(p-1)\sigma^2\right]S_t^p\,dt + p\sigma S_t^p\,dW_t$$
 Taking expectations kills the martingale term and gives the ODE $\frac{d}{dt}\mathbb{E}[S_t^p] = [p\mu + \frac{1}{2}p(p-1)\sigma^2]\mathbb{E}[S_t^p]$.
 
-**(b) Concavity & Volatility Drag:** For $\mu = 0$ and $p = 1/2$, $p(p-1) = -1/4 < 0$, so $\mathbb{E}[\sqrt{S_t}] = e^{-\frac{1}{8}\sigma^2 t} < 1$ (Jensen's inequality on concave $S^{1/2}$). Conversely, for a $2\times$ daily-rebalanced leveraged ETF ($p = 2$), its log-return drift is $2\mu - \frac{1}{2}(2\sigma)^2 = 2\mu - 2\sigma^2$ rather than $2(\mu - \frac{1}{2}\sigma^2) = 2\mu - \sigma^2$, suffering an extra $-\sigma^2 t$ compounding drag in choppy markets.`,
+**(b) Concavity & Volatility Drag:** For $\mu = 0$ and $p = 1/2$, $p(p-1) = -1/4 < 0$, so $\mathbb{E}[\sqrt{S_t}] = e^{-\frac{1}{8}\sigma^2 t} < 1$ (Jensen's inequality on concave $S^{1/2}$). By contrast, distinguish the static power payoff $S_t^2$ ($p = 2$, whose log-drift is $2(\mu - \frac{1}{2}\sigma^2) = 2\mu - \sigma^2$ and $\mathbb{E}[S_t^2] = e^{(2\mu + \sigma^2)t}$) from a **continuously (approx. daily) rebalanced $2\times$ leveraged ETF** $L_t$ obeying $dL_t/L_t = 2\,dS_t/S_t$ (assuming $r = 0$; for $r \neq 0$, subtract financing drag $-(2-1)r\,dt = -r\,dt$): its log-drift is $2\mu - \frac{1}{2}(2\sigma)^2 = 2\mu - 2\sigma^2$, so $L_t = S_t^2 e^{-\sigma^2 t}$—suffering an extra $-\sigma^2 t$ compounding drag relative to $S_t^2$ (while keeping $\mathbb{E}[L_t] = e^{2\mu t}$).`,
   },
   {
     id: 'qr-sc-2',
@@ -40,17 +40,17 @@ $$p = \frac{1 - e^{-\theta b}}{e^{\theta a} - e^{-\theta b}} = \frac{1 - e^{\fra
     category: 'Stochastic Calculus',
     firmStyle: 'Optiver / SIG',
     title: 'Static Replication of a Log Contract & the VIX Fair Variance Swap Strike',
-    question: String.raw`Assume $r = 0$ and continuous asset dynamics $dS_t = \sigma_t S_t\,dW_t^{\mathbb{Q}}$. Show using Ito's lemma that the fair strike of a variance swap $K_{\text{var}} = \frac{1}{T}\mathbb{E}^{\mathbb{Q}}\!\left[\int_0^T \sigma_t^2\,dt\right]$ can be replicated purely by a static portfolio of out-of-the-money European puts and calls weighted by $1/K^2$, completely independent of the volatility dynamics $\sigma_t$!`,
+    question: String.raw`Assume $r = 0$ and continuous asset dynamics $dS_t = \sigma_t S_t\,dW_t^{\mathbb{Q}}$. Show using Ito's lemma that the fair strike of a variance swap $K_{\text{var}} = \frac{1}{T}\mathbb{E}^{\mathbb{Q}}\!\left[\int_0^T \sigma_t^2\,dt\right]$ can be **priced** purely by a static portfolio of out-of-the-money European puts and calls weighted by $1/K^2$, completely independent of the volatility dynamics $\sigma_t$ (and note what is also needed for pathwise replication)!`,
     hint: String.raw`Apply Ito's lemma to $\ln(S_T / S_0)$ to relate $\int_0^T \sigma_t^2\,dt$ to a log-payoff, then apply the Carr-Madan Taylor expansion with integral remainder to $f(S_T) = \ln(S_T/S_0)$ expanded around $S_0$.`,
     solution: String.raw`1. **Ito's Lemma on $\ln S_t$:**
 $$d(\ln S_t) = \frac{dS_t}{S_t} - \frac{1}{2}\sigma_t^2\,dt \implies \frac{1}{2}\int_0^T \sigma_t^2\,dt = \int_0^T \frac{dS_t}{S_t} - \ln\!\left(\frac{S_T}{S_0}\right)$$
-Taking $\mathbb{E}^{\mathbb{Q}}[\cdot]$ kills the stochastic integral $\int_0^T \frac{dS_t}{S_t}$ (a $\mathbb{Q}$-martingale), leaving:
+Taking $\mathbb{E}^{\mathbb{Q}}[\cdot]$ kills the stochastic integral $\int_0^T \frac{dS_t}{S_t}$ (a $\mathbb{Q}$-martingale under $\mathbb{E}^{\mathbb{Q}}[\int_0^T \sigma_t^2\,dt] < \infty$); adding $\frac{S_T - S_0}{S_0}$ (which also has zero $\mathbb{Q}$-expectation since $r = 0$) leaves:
 $$K_{\text{var}} = \frac{2}{T}\mathbb{E}^{\mathbb{Q}}\!\left[-\ln\!\left(\frac{S_T}{S_0}\right) + \frac{S_T - S_0}{S_0}\right]$$
 2. **Carr-Madan Static Payoff Identity:** For any twice-differentiable payoff $f(S)$ expanded around $S_0$:
 $$f(S) = f(S_0) + f'(S_0)(S - S_0) + \int_0^{S_0} f''(K)(K - S)^+\,dK + \int_{S_0}^{\infty} f''(K)(S - K)^+\,dK$$
-Choose $f(S) = -\ln(S/S_0) + \frac{S - S_0}{S_0}$. Then $f(S_0) = 0$, $f'(S_0) = 0$, and $f''(K) = \frac{1}{K^2}$! Taking risk-neutral expectations yields the **VIX / Variance Swap replication formula**:
+Choose $f(S) = -\ln(S/S_0) + \frac{S - S_0}{S_0}$. Then $f(S_0) = 0$, $f'(S_0) = 0$, and $f''(K) = \frac{1}{K^2}$! Taking risk-neutral expectations yields the **VIX / Variance Swap fair-strike formula**:
 $$K_{\text{var}} = \frac{2}{T}\left[\int_0^{S_0} \frac{P(K)}{K^2}\,dK + \int_{S_0}^{\infty} \frac{C(K)}{K^2}\,dK\right]$$
-This holds for *any* continuous stochastic volatility model (Heston, SABR, local vol)—it breaks only when spot has discrete **jumps**.`,
+Note the key distinction: **pricing** $K_{\text{var}}$ uses purely the static OTM option strip (because the zero-cost dynamic leg vanishes under $\mathbb{E}^{\mathbb{Q}}$), whereas **pathwise replication** of $\int_0^T \sigma_t^2\,dt$ requires holding **both** the static log-contract option strip **and** a dynamic delta hedge of $1/S_t$ shares (constant \$1 notional) to reproduce $\int_0^T \frac{dS_t}{S_t}$. This holds for *any* continuous stochastic volatility model (Heston, SABR, local vol)—it breaks when spot has discrete **jumps**.`,
   },
   {
     id: 'qr-sc-4',
@@ -90,7 +90,7 @@ Thus $\rho \in \left[-\frac{1}{N-1},\; 1\right]$. For $N = 100$ stocks, average 
 
 **(b) Exact Inverse via Sherman-Morrison:**
 $$(A + \mathbf{u}\mathbf{v}^\top)^{-1} = A^{-1} - \frac{A^{-1}\mathbf{u}\mathbf{v}^\top A^{-1}}{1 + \mathbf{v}^\top A^{-1}\mathbf{u}}$$
-With $A = (1-\rho)I_N$ and $\mathbf{u} = \mathbf{v} = \sqrt{\rho}\mathbf{1}$:
+With $A = (1-\rho)I_N$, $\mathbf{u} = \rho\mathbf{1}$, and $\mathbf{v} = \mathbf{1}$ (strictly real for all valid $\rho$, including $\rho < 0$; invertible on the open interval $\rho \in (-\frac{1}{N-1},\; 1)$):
 $$C(\rho)^{-1} = \frac{1}{1 - \rho}\left[I_N - \frac{\rho}{1 + (N - 1)\rho}\mathbf{1}\mathbf{1}^\top\right]$$`,
   },
   {
@@ -102,8 +102,8 @@ $$C(\rho)^{-1} = \frac{1}{1 - \rho}\left[I_N - \frac{\rho}{1 + (N - 1)\rho}\math
     hint: String.raw`Plug $q = N/T = 0.8$ into $\lambda_{\pm} = (1 \pm \sqrt{q})^2$ for part (a). For part (b), use $\operatorname{rank}(X X^\top) = \operatorname{rank}(X) \le \min(N, T)$.`,
     solution: String.raw`**(a) Marchenko-Pastur Condition Number ($q = 200/250 = 0.8$):**
 $$\sqrt{q} = \sqrt{0.8} \approx 0.8944$$
-$$\lambda_+ = (1 + 0.8944)^2 \approx 3.5889, \qquad \lambda_- = (1 - 0.8944)^2 \approx 0.01114$$
-$$\kappa(E) = \frac{\lambda_+}{\lambda_-} = \left(\frac{1 + \sqrt{q}}{1 - \sqrt{q}}\right)^2 \approx \frac{3.5889}{0.01114} \approx 322!$$
+$$\lambda_+ = (1 + 0.8944)^2 \approx 3.5889, \qquad \lambda_- = (1 - \sqrt{0.8})^2 \approx 0.01115$$
+$$\kappa(E) = \frac{\lambda_+}{\lambda_-} = \left(\frac{1 + \sqrt{q}}{1 - \sqrt{q}}\right)^2 \approx \frac{3.5889}{0.01115} \approx 322!$$
 Even though the true correlation matrix is $I_{200}$ (condition number $= 1$), finite sampling inflates the condition number by more than $300\times$!
 
 **(b) Singular Regime ($T = 150 < N = 200$):**
@@ -152,7 +152,7 @@ Plugging $\rho_{AB} = \rho_{BC} = 0.8$ gives $[0.64 - 0.36,\; 0.64 + 0.36] = [0.
     category: 'Statistics & Alpha',
     firmStyle: 'Two Sigma / WorldQuant',
     title: 'Combining Two Correlated Alpha Signals Optimally',
-    question: String.raw`You have two unit-variance, zero-mean alpha signals $s_1$ and $s_2$ with individual Sharpe ratios $\text{SR}_1 = 1.5$ and $\text{SR}_2 = 1.0$, and return correlation $\rho = 0.5$. (a) What are the optimal portfolio weights $(w_1, w_2)$ maximizing combined Sharpe? (b) What is the maximum combined Sharpe ratio? (c) For what threshold correlation $\rho^*$ does adding Signal 2 provide **zero** marginal Sharpe improvement (and what happens if $\rho > \rho^*$)?`,
+    question: String.raw`You have two unit-volatility alpha strategy return streams $s_1$ and $s_2$ with individual Sharpe ratios $\text{SR}_1 = 1.5$ and $\text{SR}_2 = 1.0$, and return correlation $\rho = 0.5$. (a) What are the optimal portfolio weights $(w_1, w_2)$ maximizing combined Sharpe? (b) What is the maximum combined Sharpe ratio? (c) For what threshold correlation $\rho^*$ does adding Signal 2 provide **zero** marginal Sharpe improvement (and what happens if $\rho > \rho^*$)?`,
     hint: String.raw`Optimal weights satisfy $\mathbf{w}^* \propto \Sigma^{-1}\boldsymbol{\mu}$ with $\Sigma = \begin{pmatrix}1 & \rho \\ \rho & 1\end{pmatrix}$ and $\boldsymbol{\mu} = (\text{SR}_1, \text{SR}_2)^\top$. The squared optimal Sharpe is $\boldsymbol{\mu}^\top \Sigma^{-1}\boldsymbol{\mu}$.`,
     solution: String.raw`With unit volatilities, $\Sigma^{-1} = \frac{1}{1-\rho^2}\begin{pmatrix}1 & -\rho \\ -\rho & 1\end{pmatrix}$, so:
 **(a) Optimal Weights:**
@@ -179,7 +179,7 @@ Let $n$ be the number of bars per year (e.g., $n = 252$ daily bars) and $N = n T
 $$t = \frac{\bar{r}}{s / \sqrt{N}} = \text{SR}_{\text{bar}} \cdot \sqrt{n T_{\text{yrs}}} = \left(\frac{\text{SR}_{\text{ann}}}{\sqrt{n}}\right)\sqrt{n T_{\text{yrs}}} = \text{SR}_{\text{ann}}\,\sqrt{T_{\text{yrs}}}$$
 For $|t| \ge 1.96$ with $\text{SR}_{\text{ann}} = 1.0$:
 $$T_{\text{yrs}} \ge \left(\frac{1.96}{1.0}\right)^2 \approx 3.84 \text{ years!}$$
-(Or $\sim 4$ years—and using the exact Lo/Mertens SE $\sqrt{(1 + \frac{1}{2}\text{SR}_{\text{bar}}^2)/N}$ gives nearly identical $T_{\text{yrs}} \approx 3.85$ years.)
+(Or $\sim 4$ years—and using the exact daily Lo/Mertens SE $\sqrt{(1 + \frac{1}{2}\text{SR}_{\text{bar}}^2)/N}$ gives nearly identical $T_{\text{yrs}} \approx 3.85$ years. Note that $3.84$ years is where an *observed* $\widehat{\text{SR}} = 1.0$ crosses $t = 1.96$, giving only $\sim 50\%$ statistical power when true $\text{SR} = 1.0$; achieving $80\%$ power at two-sided $5\%$ significance requires $(z_{0.975} + z_{0.80})^2 / \text{SR}^2 = (1.96 + 0.84)^2 \approx 7.85$ years!)
 
 **(b) Does Higher-Frequency Sampling Help? NO!**
 Notice that $n$ **cancels out completely**! Sampling a 1-year Brownian path at 1-minute bars tells you the **volatility $\sigma$** with extreme precision, but gives **zero extra information about the drift $\mu$** because $\sum \Delta X_i = X_T - X_0$ depends only on the start and end values! To improve drift/Sharpe statistical power, you need longer calendar time $T_{\text{yrs}}$ or more *cross-sectionally independent* strategies—never finer time-slicing of the same path.`,
@@ -196,7 +196,7 @@ $$\operatorname{Cov}(x_t, y_t) = \operatorname{Cov}(x_t^* + u_t,\; \beta x_t^* +
 $$\operatorname{Var}(x_t) = \sigma_x^2 + \sigma_u^2$$
 Therefore:
 $$\operatorname{plim}_{T \to \infty}\hat{\beta}_{\text{OLS}} = \beta \cdot \frac{\sigma_x^2}{\sigma_x^2 + \sigma_u^2} = \frac{\beta}{1 + \sigma_u^2/\sigma_x^2}$$
-This is **attenuation bias**: noisy predictors systematically shrink $\hat{\beta}_{\text{OLS}}$ toward zero even as $T \to \infty$! That is also why regressing $y$ on $x$ vs. $x$ on $y$ in pairs trading yields inconsistent hedge ratios ($\hat{\beta}_{y|x} \neq 1/\hat{\beta}_{x|y}$) unless you use Total Least Squares (orthogonal regression).
+This is **attenuation bias**: noisy predictors systematically shrink $\hat{\beta}_{\text{OLS}}$ toward zero even as $T \to \infty$! That is also why regressing $y$ on $x$ vs. $x$ on $y$ yields inconsistent finite-sample hedge ratios ($\hat{\beta}_{y|x} \neq 1/\hat{\beta}_{x|y}$); Total Least Squares (orthogonal regression) removes this bias when the error-variance ratio is $\sigma_\varepsilon^2/\sigma_u^2 = 1$ (for general known ratios, use Deming regression, or Johansen MLE for cointegrated $I(1)$ pairs).
 
 **Case 2: Extra Noise in the Response ($y_t = \beta x_t^* + \varepsilon_t + \eta_t$):**
 Adding zero-mean independent noise $\eta_t$ to $y_t$ leaves $\operatorname{Cov}(x_t^*, y_t)$ and $\operatorname{Var}(x_t^*)$ completely unchanged—so $\hat{\beta}_{\text{OLS}}$ remains **unbiased and consistent**, though its standard error increases.`,
@@ -216,7 +216,7 @@ $$f^* = \frac{\mu}{\sigma^2} = \frac{\text{SR}}{\sigma}, \qquad g(f^*) = \frac{\
 
 **(b) Double Kelly ($f = 2f^*$):**
 $$g(2f^*) = 2\frac{\mu^2}{\sigma^2} - \frac{1}{2}\left(4\frac{\mu^2}{\sigma^4}\right)\sigma^2 = 0!$$
-Betting twice Kelly delivers **zero long-run compound growth** with $4\times$ the variance of Half-Kelly, and betting *any* fraction $f > 2f^*$ causes **almost-sure asymptotic bankruptcy** ($V_t \to 0$ a.s.) even on a positive-alpha strategy!
+Betting twice Kelly delivers **zero long-run compound growth** with **$4\times$ the variance of Full Kelly** and **$16\times$ the variance of Half-Kelly** ($4\times$ its volatility/std, since variance scales as $f^2$), and betting *any* fraction $f > 2f^*$ causes **almost-sure asymptotic bankruptcy** ($V_t \to 0$ a.s.) even on a positive-alpha strategy!
 
 **(c) Why Half-Kelly ($f = \frac{1}{2}f^*$):**
 Plug $f = \frac{1}{2}f^*$ into the parabola:
@@ -258,11 +258,12 @@ Half-Kelly captures **$75\%$ of the maximum possible compound growth** while cut
     category: 'ML in Finance',
     firmStyle: 'Citadel / Jump Trading',
     title: 'Non-Linearity vs. Sample Size: Why Cross-Sectional Loss Weighting Breaks Standard MSE',
-    question: String.raw`You train a pooled panel regression / GBDT across 10 years of daily US equities ($T = 2{,}520$ days, $N = 500$ stocks) minimizing standard global MSE $\sum_{t,i} (r_{i,t+1} - \hat{y}_{i,t})^2$. Suppose market volatility during the 2020 COVID crash was $5\times$ higher than normal days. How much relative gradient weight does a single COVID crash day receive compared to a normal day, and how do you fix the loss function?`,
-    hint: String.raw`Recall that MSE scales with the **square** of the return amplitude $r_{i,t+1}^2$, and consider what the cross-sectional IC actually cares about.`,
-    solution: String.raw`Because squared error scales as $r^2 \propto \sigma_t^2$:
-- A crash day with $5\times$ higher volatility has **$5^2 = 25\times$ larger squared returns**!
-- Consequently, a 2-month crisis regime ($\sim 40$ days) exerts roughly **$40 \times 25 = 1{,}000$ normal-day equivalents** of gradient weight—nearly half of an entire 10-year dataset! Both Ridge and GBDTs end up overfitting crisis-specific market beta moves while ignoring normal trading regimes.
+    question: String.raw`You train a pooled panel regression / GBDT across 10 years of daily US equities ($T = 2{,}520$ days, $N = 500$ stocks) minimizing standard global MSE $\sum_{t,i} (r_{i,t+1} - \hat{y}_{i,t})^2$ on cross-sectionally standardized features. Suppose market volatility during the 2020 COVID crash was $5\times$ higher than normal days. How much larger are a COVID crash day's gradient magnitude and squared-loss / variance weight compared to a normal day, and how do you fix the loss function?`,
+    hint: String.raw`Compare the first derivative $\partial L/\partial \hat{y} = -2(r_{i,t+1} - \hat{y}_{i,t}) \propto \sigma_t$ with squared loss / OLS estimator variance $r_{i,t+1}^2 \propto \sigma_t^2$ (and GBDT split gain $G^2/(H+\lambda) \propto r^2$).`,
+    solution: String.raw`Distinguish first-derivative magnitude from squared-loss / variance weight:
+- The raw **gradient magnitude** $|\partial L / \partial \hat{y}| = 2|r - \hat{y}| \propto \sigma_t$ is **$5\times$ larger** on a crash day (for standardized features $X_t$).
+- The **squared loss**, **OLS estimator variance contribution** (and GBDT split gain $G^2/(H+\lambda)$) scale as $r^2 \propto \sigma_t^2$, which is **$5^2 = 25\times$ larger**!
+- Consequently, a 2-month crisis regime ($\sim 40$ days) contributes roughly **$40 \times 25 = 1{,}000$ normal-day equivalents** of squared-loss / variance weight—i.e., $1{,}000 / (1{,}000 + 2{,}480) \approx \mathbf{28.7\%}$ of the entire 10-year dataset's variance weight (despite being only $40/2{,}520 = 1.6\%$ of trading days!). Both Ridge and GBDTs end up overfitting crisis-specific market beta moves while under-weighting normal regimes.
 
 **Institutional Fixes:**
 1. **Cross-Sectional Demeaning / Factor Residualization:** Replace raw returns $r_{i,t+1}$ with market- and sector-neutral residual returns $\tilde{r}_{i,t+1} = r_{i,t+1} - \hat{\beta}_i r_{m,t+1}$ so market crashes don't dominate the target.
@@ -297,16 +298,17 @@ The equilibrium **adverse-selection bid-ask spread** is $A - B = \$2.00 = \pi(V_
     category: 'Market Microstructure',
     firmStyle: 'Jump Trading / Citadel Securities',
     title: 'No-Arbitrage Bounds on Permanent vs. Transient Price Impact',
-    question: String.raw`Suppose a naive market-impact simulator models permanent price impact as a **nonlinear power law** of instantaneous trade rate: $dS_t = -\gamma\, \operatorname{sign}(v_t) |v_t|^p\,dt + \sigma\,dW_t$ with $p \neq 1$ (say $p = 0.5$ or $p = 2$). Prove that any permanent impact exponent $p \neq 1$ allows a **deterministic money machine (round-trip price manipulation arbitrage)**!`,
-    hint: String.raw`Construct a zero-net-position round trip: buy $X$ shares slowly at rate $v_{\text{buy}}$, then sell $X$ shares quickly at rate $v_{\text{sell}}$ (or vice versa), and compare the price pushed up vs. pushed down.`,
-    solution: String.raw`Consider a zero-net-inventory round trip over $[0, T_1 + T_2]$: buy $X$ shares at constant rate $v_1 = X/T_1$, then sell $X$ shares at constant rate $v_2 = X/T_2$.
-- **Permanent price change during buying:** $\Delta S_{\text{up}} = \gamma v_1^p T_1 = \gamma X^p T_1^{1 - p}$.
-- **Permanent price change during selling:** $\Delta S_{\text{down}} = -\gamma v_2^p T_2 = -\gamma X^p T_2^{1 - p}$.
+    question: String.raw`Suppose a naive market-impact simulator models permanent price impact as a **nonlinear power law** of instantaneous selling rate $v_t = -\dot{x}_t$ ($v_t > 0$ sells, $v_t < 0$ buys): $dS_t = -\gamma\, \operatorname{sign}(v_t) |v_t|^p\,dt + \sigma\,dW_t$ with $p \neq 1$ (say $p = 0.5$ or $p = 2$). Prove that any permanent impact exponent $p \neq 1$ allows **price-manipulation quasi-arbitrage (strictly positive expected round-trip profit)**!`,
+    hint: String.raw`Construct a zero-net-position round trip: buy $X$ shares slowly at speed $v_1 = X/T_1$ ($v_t = -v_1 < 0$), then sell $X$ shares quickly at speed $v_2 = X/T_2$ ($v_t = +v_2 > 0$) (or vice versa), and compare the price pushed up vs. pushed down.`,
+    solution: String.raw`Consider a zero-net-inventory round trip over $[0, T_1 + T_2]$: buy $X$ shares at constant speed $v_1 = X/T_1$ (so $v_t = -v_1 < 0$ in the SDE), then sell $X$ shares at constant speed $v_2 = X/T_2$ (so $v_t = +v_2 > 0$).
+- **Permanent price change during buying:** $\Delta S_{\text{up}} = -\gamma(-1) v_1^p T_1 = +\gamma X^p T_1^{1 - p}$.
+- **Permanent price change during selling:** $\Delta S_{\text{down}} = -\gamma(+1) v_2^p T_2 = -\gamma X^p T_2^{1 - p}$.
 
-For the average buy price $\bar{S}_{\text{buy}} = S_0 + \frac{1}{2}\Delta S_{\text{up}}$ and average sell price $\bar{S}_{\text{sell}} = S_0 + \Delta S_{\text{up}} + \frac{1}{2}\Delta S_{\text{down}}$, the expected round-trip profit is:
-$$\mathbb{E}[\text{P\&L}] = X(\bar{S}_{\text{sell}} - \bar{S}_{\text{buy}}) = \frac{1}{2}X(\Delta S_{\text{up}} + \Delta S_{\text{down}}) = \frac{1}{2}\gamma X^{p+1}\left(T_1^{1-p} - T_2^{1-p}\right)$$
-- If $p < 1$ (concave permanent impact): buy **slowly** ($T_1 \gg T_2$) to push the price way up, then dump **fast** ($T_2$ small) with tiny downward impact $\implies$ strictly positive guaranteed profit!
-- If $p > 1$ (convex permanent impact): buy **fast** ($T_1 \ll T_2$) and sell **slowly** $\implies$ guaranteed profit!
+For the expected average buy price $\mathbb{E}[\bar{S}_{\text{buy}}] = S_0 + \frac{1}{2}\Delta S_{\text{up}}$ and average sell price $\mathbb{E}[\bar{S}_{\text{sell}}] = S_0 + \Delta S_{\text{up}} + \frac{1}{2}\Delta S_{\text{down}}$, the expected round-trip profit is:
+$$\mathbb{E}[\text{P\&L}] = X(\mathbb{E}[\bar{S}_{\text{sell}}] - \mathbb{E}[\bar{S}_{\text{buy}}]) = \frac{1}{2}X(\Delta S_{\text{up}} + \Delta S_{\text{down}}) = \frac{1}{2}\gamma X^{p+1}\left(T_1^{1-p} - T_2^{1-p}\right)$$
+- If $p < 1$ (concave permanent impact): buy **slowly** ($T_1 \gg T_2$) to push the price way up, then dump **fast** ($T_2$ small) with smaller downward impact $\implies$ strictly positive expected profit!
+- If $p > 1$ (convex permanent impact): buy **fast** ($T_1 \ll T_2$) and sell **slowly** $\implies$ strictly positive expected profit!
+- *(Precision note: when $\sigma > 0$, any single round trip still carries Brownian volatility risk, so this is a **positive-EV quasi-arbitrage / price manipulation** whose Sharpe ratio scales as $X^p \to \infty$, not a riskless deterministic payoff.)*
 - **Only $p = 1$ (linear permanent impact)** makes $\Delta S_{\text{up}} + \Delta S_{\text{down}} = \gamma X - \gamma X = 0$ path-independent and free of price-manipulation arbitrage (Huberman & Stanzl, 2004)! That is why real markets reconcile concave square-root meta-order impact with no-arbitrage via **transient power-law decay kernels** (Bouchaud propagator model).`,
   },
   {

@@ -4,6 +4,8 @@ import { escapeHtml, renderLatexToHtml } from '../utils/katexRender';
 interface MathMarkdownProps {
   content: string;
   className?: string;
+  /** Render inline phrasing content (`<span>`) safe inside `<p>`, `<button>`, and headings. */
+  inline?: boolean;
 }
 
 /**
@@ -11,7 +13,7 @@ interface MathMarkdownProps {
  * Markdown links ([text](url)) are intentionally not converted to <a> elements so no
  * javascript:/data:/vbscript: URIs can ever be emitted.
  */
-function renderInline(raw: string): string {
+export function renderInline(raw: string): string {
   // Strip null bytes up front so untrusted text can never spoof internal token placeholders.
   let s = raw.replace(/\u0000/g, '');
 
@@ -62,17 +64,171 @@ function renderInline(raw: string): string {
   return s;
 }
 
-type BlockNode =
+export type ListItemPart =
+  | { kind: 'text'; text: string }
+  | { kind: 'math'; latex: string };
+
+export type BlockNode =
   | { kind: 'heading'; level: 2 | 3 | 4; text: string }
   | { kind: 'paragraph'; text: string }
   | { kind: 'math'; latex: string }
   | { kind: 'code'; lang: string; code: string }
   | { kind: 'quote'; text: string }
-  | { kind: 'ul'; items: string[] }
-  | { kind: 'ol'; items: string[] }
+  | { kind: 'ul'; items: ListItemPart[][] }
+  | { kind: 'ol'; start: number; items: ListItemPart[][] }
   | { kind: 'table'; headers: string[]; rows: string[][] };
 
-function parseMarkdownBlocks(source: string): BlockNode[] {
+function leadingIndent(line: string): number {
+  const m = line.match(/^\s*/);
+  return m ? m[0].length : 0;
+}
+
+function readDisplayMathBlock(lines: string[], startIdx: number): { latex: string; nextIdx: number } {
+  const trimmed = lines[startIdx].trim();
+  if (trimmed.endsWith('$$') && trimmed.length > 4) {
+    return { latex: trimmed.slice(2, -2).trim(), nextIdx: startIdx + 1 };
+  }
+  const mathLines: string[] = [];
+  const firstRest = trimmed.slice(2).trim();
+  if (firstRest) mathLines.push(firstRest);
+  let i = startIdx + 1;
+  while (i < lines.length) {
+    const cur = lines[i].trim();
+    if (cur.endsWith('$$')) {
+      const before = cur.slice(0, -2).trim();
+      if (before) mathLines.push(before);
+      i++;
+      break;
+    }
+    mathLines.push(lines[i]);
+    i++;
+  }
+  return { latex: mathLines.join('\n').trim(), nextIdx: i };
+}
+
+function appendItemText(parts: ListItemPart[], text: string): void {
+  const last = parts[parts.length - 1];
+  if (last && last.kind === 'text') {
+    last.text = `${last.text} ${text}`;
+  } else {
+    parts.push({ kind: 'text', text });
+  }
+}
+
+function parseListBlock(
+  lines: string[],
+  startIdx: number,
+  ordered: boolean
+): { block: BlockNode; nextIdx: number } {
+  const markerRe = ordered ? /^(\d+)\.\s+(.*)$/ : /^[-*+]\s+(.*)$/;
+  const otherMarkerRe = ordered ? /^[-*+]\s+/ : /^\d+\.\s+/;
+  const baseIndent = leadingIndent(lines[startIdx]);
+  const firstMatch = lines[startIdx].trim().match(markerRe);
+  const startNum = ordered && firstMatch ? Math.max(1, parseInt(firstMatch[1], 10)) : 1;
+
+  const items: ListItemPart[][] = [];
+  let i = startIdx;
+
+  while (i < lines.length) {
+    const raw = lines[i];
+    const trimmed = raw.trim();
+    const match = trimmed.match(markerRe);
+    if (!match) break;
+
+    const itemText = ordered ? match[2] : match[1];
+    const parts: ListItemPart[] = [{ kind: 'text', text: itemText }];
+    i++;
+
+    // Attach indented continuation lines and display-math blocks to this <li>
+    while (i < lines.length) {
+      const curRaw = lines[i];
+      const curTrim = curRaw.trim();
+
+      if (curTrim === '') {
+        // Peek past blank lines to keep loose lists and indented continuations grouped
+        let j = i + 1;
+        while (j < lines.length && lines[j].trim() === '') j++;
+        if (j >= lines.length) break;
+        const nextRaw = lines[j];
+        const nextTrim = nextRaw.trim();
+        const nextIndent = leadingIndent(nextRaw);
+
+        if (nextIndent >= baseIndent + 2) {
+          if (nextTrim.startsWith('$$')) {
+            const { latex, nextIdx } = readDisplayMathBlock(lines, j);
+            parts.push({ kind: 'math', latex });
+            i = nextIdx;
+            continue;
+          }
+          if (
+            !nextTrim.startsWith('```') &&
+            !nextTrim.startsWith('#') &&
+            !nextTrim.startsWith('>') &&
+            !markerRe.test(nextTrim) &&
+            !otherMarkerRe.test(nextTrim)
+          ) {
+            appendItemText(parts, nextTrim);
+            i = j + 1;
+            continue;
+          }
+        }
+        if (nextIndent <= baseIndent + 1 && markerRe.test(nextTrim)) {
+          i = j;
+        }
+        break;
+      }
+
+      const curIndent = leadingIndent(curRaw);
+
+      // Next item of the same list starts here
+      if (curIndent <= baseIndent + 1 && markerRe.test(curTrim)) {
+        break;
+      }
+      // Switch to other list kind or structural block at base indentation
+      if (
+        curIndent <= baseIndent + 1 &&
+        (otherMarkerRe.test(curTrim) ||
+          curTrim.startsWith('```') ||
+          curTrim.startsWith('#') ||
+          curTrim.startsWith('>'))
+      ) {
+        break;
+      }
+
+      // Display math block immediately inside or following a list item
+      if (curTrim.startsWith('$$')) {
+        const { latex, nextIdx } = readDisplayMathBlock(lines, i);
+        parts.push({ kind: 'math', latex });
+        i = nextIdx;
+        continue;
+      }
+
+      // Indented prose continuation inside the current list item
+      if (
+        curIndent >= baseIndent + 2 &&
+        !curTrim.startsWith('```') &&
+        !curTrim.startsWith('#') &&
+        !curTrim.startsWith('>')
+      ) {
+        appendItemText(parts, curTrim);
+        i++;
+        continue;
+      }
+
+      // Unindented plain prose ends the list
+      break;
+    }
+
+    items.push(parts);
+  }
+
+  const block: BlockNode = ordered
+    ? { kind: 'ol', start: startNum, items }
+    : { kind: 'ul', items };
+  return { block, nextIdx: i };
+}
+
+export function parseMarkdownBlocks(source: string): BlockNode[] {
   const lines = source.replace(/\r\n/g, '\n').split('\n');
   const blocks: BlockNode[] = [];
   let i = 0;
@@ -102,27 +258,9 @@ function parseMarkdownBlocks(source: string): BlockNode[] {
 
     // Block math $$ ... $$
     if (trimmed.startsWith('$$')) {
-      if (trimmed.endsWith('$$') && trimmed.length > 4) {
-        blocks.push({ kind: 'math', latex: trimmed.slice(2, -2).trim() });
-        i++;
-        continue;
-      }
-      const mathLines: string[] = [];
-      const firstRest = trimmed.slice(2).trim();
-      if (firstRest) mathLines.push(firstRest);
-      i++;
-      while (i < lines.length) {
-        const cur = lines[i].trim();
-        if (cur.endsWith('$$')) {
-          const before = cur.slice(0, -2).trim();
-          if (before) mathLines.push(before);
-          i++;
-          break;
-        }
-        mathLines.push(lines[i]);
-        i++;
-      }
-      blocks.push({ kind: 'math', latex: mathLines.join('\n').trim() });
+      const { latex, nextIdx } = readDisplayMathBlock(lines, i);
+      blocks.push({ kind: 'math', latex });
+      i = nextIdx;
       continue;
     }
 
@@ -172,25 +310,19 @@ function parseMarkdownBlocks(source: string): BlockNode[] {
       continue;
     }
 
-    // Unordered list
+    // Unordered list (preserving nested $$ display math & indented continuations)
     if (/^[-*+]\s+/.test(trimmed)) {
-      const items: string[] = [];
-      while (i < lines.length && /^[-*+]\s+/.test(lines[i].trim())) {
-        items.push(lines[i].trim().replace(/^[-*+]\s+/, ''));
-        i++;
-      }
-      blocks.push({ kind: 'ul', items });
+      const { block, nextIdx } = parseListBlock(lines, i, false);
+      blocks.push(block);
+      i = nextIdx;
       continue;
     }
 
-    // Ordered list
+    // Ordered list (preserving numbering across $$ display math & indented continuations)
     if (/^\d+\.\s+/.test(trimmed)) {
-      const items: string[] = [];
-      while (i < lines.length && /^\d+\.\s+/.test(lines[i].trim())) {
-        items.push(lines[i].trim().replace(/^\d+\.\s+/, ''));
-        i++;
-      }
-      blocks.push({ kind: 'ol', items });
+      const { block, nextIdx } = parseListBlock(lines, i, true);
+      blocks.push(block);
+      i = nextIdx;
       continue;
     }
 
@@ -219,8 +351,45 @@ function parseMarkdownBlocks(source: string): BlockNode[] {
   return blocks;
 }
 
-export function MathMarkdown({ content, className }: MathMarkdownProps) {
-  const blocks = useMemo(() => parseMarkdownBlocks(content || ''), [content]);
+function renderListItemParts(parts: ListItemPart[]) {
+  if (parts.length === 1 && parts[0].kind === 'text') {
+    return <span dangerouslySetInnerHTML={{ __html: renderInline(parts[0].text) }} />;
+  }
+  return parts.map((part, pIdx) =>
+    part.kind === 'math' ? (
+      <div
+        key={pIdx}
+        className="math-display-block"
+        dangerouslySetInnerHTML={{ __html: renderLatexToHtml(part.latex, true) }}
+      />
+    ) : (
+      <span
+        key={pIdx}
+        style={pIdx > 0 ? { display: 'block', marginTop: 4 } : undefined}
+        dangerouslySetInnerHTML={{ __html: renderInline(part.text) }}
+      />
+    )
+  );
+}
+
+export function MathMarkdown({ content, className, inline = false }: MathMarkdownProps) {
+  const inlineHtml = useMemo(
+    () => (inline ? renderInline(content || '') : ''),
+    [content, inline]
+  );
+  const blocks = useMemo(
+    () => (inline ? [] : parseMarkdownBlocks(content || '')),
+    [content, inline]
+  );
+
+  if (inline) {
+    return (
+      <span
+        className={className ? `prose-inline ${className}` : 'prose-inline'}
+        dangerouslySetInnerHTML={{ __html: inlineHtml }}
+      />
+    );
+  }
 
   return (
     <div className={className ? `prose ${className}` : 'prose'}>
@@ -260,16 +429,16 @@ export function MathMarkdown({ content, className }: MathMarkdownProps) {
           case 'ul':
             return (
               <ul key={idx}>
-                {block.items.map((item, j) => (
-                  <li key={j} dangerouslySetInnerHTML={{ __html: renderInline(item) }} />
+                {block.items.map((parts, j) => (
+                  <li key={j}>{renderListItemParts(parts)}</li>
                 ))}
               </ul>
             );
           case 'ol':
             return (
-              <ol key={idx}>
-                {block.items.map((item, j) => (
-                  <li key={j} dangerouslySetInnerHTML={{ __html: renderInline(item) }} />
+              <ol key={idx} start={block.start !== 1 ? block.start : undefined}>
+                {block.items.map((parts, j) => (
+                  <li key={j}>{renderListItemParts(parts)}</li>
                 ))}
               </ol>
             );

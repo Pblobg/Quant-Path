@@ -263,12 +263,19 @@ export function DeltaHedgingSim() {
         </div>
 
         <div className="control-group" style={{ justifyContent: 'center' }}>
-          <label className="toggle-switch" onClick={() => setUseLeland((v) => !v)}>
+          <button
+            type="button"
+            role="switch"
+            aria-checked={useLeland}
+            className="toggle-switch"
+            style={{ background: 'none', border: 'none', padding: 0, textAlign: 'left' }}
+            onClick={() => setUseLeland((v) => !v)}
+          >
             <span className={`toggle-pill ${useLeland ? 'on' : ''}`}>
               <span className="toggle-knob" />
             </span>
             <span>Leland Modified Vol</span>
-          </label>
+          </button>
         </div>
 
         <div className="control-group" style={{ justifyContent: 'flex-end' }}>

@@ -7,6 +7,7 @@ import { ProjectsExplorer } from './components/ProjectsExplorer';
 import { CapstoneDashboard } from './components/CapstoneDashboard';
 import { InterviewArena } from './components/InterviewArena';
 import { CvPlaybook } from './components/CvPlaybook';
+import { ErrorBoundary } from './components/ErrorBoundary';
 
 const STORAGE_KEYS = {
   theme: 'quantpath_theme_v1',
@@ -15,20 +16,49 @@ const STORAGE_KEYS = {
   masteredInterviews: 'quantpath_mastered_interviews_v1',
 };
 
-function loadJson<T>(key: string, fallback: T): T {
+function loadStringArray(key: string, allowedIds: Set<string>): string[] {
   try {
     const raw = window.localStorage.getItem(key);
-    if (!raw) return fallback;
-    return JSON.parse(raw) as T;
+    if (!raw) return [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return Array.from(
+      new Set(parsed.filter((item): item is string => typeof item === 'string' && allowedIds.has(item)))
+    );
   } catch {
-    return fallback;
+    return [];
   }
 }
 
+function loadQuizAnswers(key: string): Record<string, number> {
+  try {
+    const raw = window.localStorage.getItem(key);
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) return {};
+    const out: Record<string, number> = {};
+    for (const [k, v] of Object.entries(parsed)) {
+      if (typeof v === 'number' && Number.isInteger(v) && v >= 0) {
+        out[k] = v;
+      }
+    }
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+const VALID_MODULE_IDS = new Set(COURSE_MODULES.map((m) => m.id));
+const VALID_INTERVIEW_IDS = new Set(INTERVIEW_PROBLEMS.map((p) => p.id));
+
 export default function App() {
   const [theme, setTheme] = useState<'dark' | 'light'>(() => {
-    const saved = window.localStorage.getItem(STORAGE_KEYS.theme);
-    return saved === 'light' ? 'light' : 'dark';
+    try {
+      const saved = window.localStorage.getItem(STORAGE_KEYS.theme);
+      return saved === 'light' ? 'light' : 'dark';
+    } catch {
+      return 'dark';
+    }
   });
 
   const [activeView, setActiveView] = useState<MainView>('module');
@@ -36,13 +66,13 @@ export default function App() {
   const [mobileOpen, setMobileOpen] = useState(false);
 
   const [completedModules, setCompletedModules] = useState<string[]>(() =>
-    loadJson<string[]>(STORAGE_KEYS.completedModules, [])
+    loadStringArray(STORAGE_KEYS.completedModules, VALID_MODULE_IDS)
   );
   const [quizAnswers, setQuizAnswers] = useState<Record<string, number>>(() =>
-    loadJson<Record<string, number>>(STORAGE_KEYS.quizAnswers, {})
+    loadQuizAnswers(STORAGE_KEYS.quizAnswers)
   );
   const [masteredInterviews, setMasteredInterviews] = useState<string[]>(() =>
-    loadJson<string[]>(STORAGE_KEYS.masteredInterviews, [])
+    loadStringArray(STORAGE_KEYS.masteredInterviews, VALID_INTERVIEW_IDS)
   );
 
   useEffect(() => {
@@ -179,31 +209,37 @@ export default function App() {
 
       <main className="main-content">
         <div className="content-container">
-          {activeView === 'module' && activeModule && (
-            <ModuleView
-              module={activeModule}
-              isCompleted={completedModules.includes(activeModule.id)}
-              onToggleComplete={handleToggleModuleComplete}
-              quizAnswers={quizAnswers}
-              onAnswerQuiz={handleAnswerQuiz}
-              onResetModuleQuizzes={handleResetModuleQuizzes}
-              hasPrev={activeModuleIndex > 0}
-              hasNext={activeModuleIndex < COURSE_MODULES.length - 1}
-              onPrev={() => selectModuleByIndex(activeModuleIndex - 1)}
-              onNext={() => selectModuleByIndex(activeModuleIndex + 1)}
-            />
-          )}
+          <ErrorBoundary resetKey={`${activeView}:${activeModuleId}`}>
+            {activeView === 'module' && activeModule && (
+              <ModuleView
+                module={activeModule}
+                isCompleted={completedModules.includes(activeModule.id)}
+                onToggleComplete={handleToggleModuleComplete}
+                quizAnswers={quizAnswers}
+                onAnswerQuiz={handleAnswerQuiz}
+                onResetModuleQuizzes={handleResetModuleQuizzes}
+                hasPrev={activeModuleIndex > 0}
+                hasNext={activeModuleIndex < COURSE_MODULES.length - 1}
+                onPrev={() => selectModuleByIndex(activeModuleIndex - 1)}
+                onNext={() => selectModuleByIndex(activeModuleIndex + 1)}
+              />
+            )}
 
-          {activeView === 'projects' && <ProjectsExplorer projects={COURSE_PROJECTS} />}
-          {activeView === 'capstone' && <CapstoneDashboard />}
-          {activeView === 'interview' && (
-            <InterviewArena
-              problems={INTERVIEW_PROBLEMS}
-              masteredIds={masteredInterviews}
-              onToggleMastered={handleToggleMastered}
-            />
-          )}
-          {activeView === 'cv' && <CvPlaybook projects={COURSE_PROJECTS} />}
+            {activeView === 'projects' && <ProjectsExplorer projects={COURSE_PROJECTS} />}
+            {activeView === 'capstone' && (
+              <ErrorBoundary title="Capstone Tearsheet failed to render">
+                <CapstoneDashboard />
+              </ErrorBoundary>
+            )}
+            {activeView === 'interview' && (
+              <InterviewArena
+                problems={INTERVIEW_PROBLEMS}
+                masteredIds={masteredInterviews}
+                onToggleMastered={handleToggleMastered}
+              />
+            )}
+            {activeView === 'cv' && <CvPlaybook projects={COURSE_PROJECTS} />}
+          </ErrorBoundary>
         </div>
       </main>
     </div>

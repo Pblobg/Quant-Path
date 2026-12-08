@@ -10,7 +10,7 @@ export const module6: CourseModule = {
   estimatedHours: 5,
   measureTag: 'Execution & Career',
   simulatorId: 'almgren-chriss',
-  simulatorBrief: String.raw`Explore the exact Euler-Lagrange solution to the Almgren-Chriss liquidation problem $x(t) = X\,\frac{\sinh(\kappa(T-t))}{\sinh(\kappa T)}$. Vary risk aversion $\lambda$, asset volatility $\sigma$, temporary impact $\eta$, and permanent impact $\gamma$ to compare TWAP, aggressive front-loaded schedules, and the Mean-Variance Efficient Execution Frontier (Expected Implementation Shortfall vs. Execution Variance).`,
+  simulatorBrief: String.raw`Explore the exact Euler-Lagrange solution to the continuous-time Almgren-Chriss liquidation problem $x^*(t) = X\,\frac{\sinh(\kappa(T-t))}{\sinh(\kappa T)}$ (computed with overflow-safe exponentials and small-$\kappa T$ Taylor expansions). Vary risk aversion $\lambda$, daily volatility $\sigma$, temporary impact $\eta$, permanent impact $\gamma$, order size $X$ (thousands of shares), and horizon $T$ (days) to inspect inventory $x^*(t)/X$, normalized trading rate $v(t)$ vs. TWAP, exact liquidation half-life ($x(t^*) = 0.5 X$), and the Mean-Variance Efficient Execution Frontier (Expected Implementation Shortfall vs. Execution Std in bps).`,
   physicsBridge: {
     physicsConcept: 'Principle of Least Action & Euler-Lagrange Variational Mechanics',
     physicsEquationLatex: String.raw`\delta \mathcal{J}[x] = \delta \int_0^T L(x, \dot{x})\,dt = 0 \implies \frac{d}{dt}\left(\frac{\partial L}{\partial \dot{x}}\right) - \frac{\partial L}{\partial x} = 0`,
@@ -41,7 +41,7 @@ where $\sigma_v$ is fundamental asset uncertainty (informed trader edge) and $\s
 **3. The Universal Square-Root Law of Meta-Order Impact:**
 Across equities, futures, FX, and crypto, empirically executing a large parent **meta-order** of total size $Q$ shares over a day with average daily volume $V$ and daily volatility $\sigma$ moves the price by a remarkably universal **concave square-root law** (Tóth, Bouchaud, Farmer):
 
-$$\Delta P(Q) \approx Y \cdot \sigma \cdot \left(\frac{Q}{V}\right)^{\delta}, \qquad \delta \approx 0.5, \quad Y \in [0.4,\; 0.9]$$
+$$\frac{\Delta P(Q)}{P_0} \approx Y \cdot \sigma \cdot \left(\frac{Q}{V}\right)^{\delta}, \qquad \delta \approx 0.5, \quad Y \in [0.4,\; 0.9]$$
 
 Notice the physics: impact does **not** scale linearly with $Q$! Why? Because the latent order book liquidity density $L(p)$ vanishes linearly at the current mid-price ($L(p) \propto |p - p_0|$), so integrating liquidity to fill $Q = \int_0^{\Delta P} c\,u\,du = \frac{1}{2}c(\Delta P)^2$ immediately yields $\Delta P \propto \sqrt{Q}$! After the meta-order finishes, price partially **reverts** (typically by $\sim 1/3$ to $1/2$), separating **temporary impact** from **permanent impact**.`,
       keyFormulas: [
@@ -65,16 +65,19 @@ Notice the physics: impact does **not** scale linearly with $Q$! Why? Because th
         code: `import numpy as np
 
 def square_root_impact_bps(order_usd: float, adv_usd: float, daily_vol: float, Y: float = 0.6) -> float:
-    """Expected implementation shortfall in bps under the universal square-root law."""
+    """Expected implementation shortfall in bps under the square-root law.
+    Note: integrating peak impact Y_peak * sigma * sqrt(q/V) from 0 to Q adds a 2/3 prefactor,
+    absorbed here into the average-fill IS coefficient Y = (2/3) * Y_peak ~ 0.6.
+    """
     pov = max(order_usd, 0.0) / adv_usd
     return float(1e4 * Y * daily_vol * np.sqrt(pov))
 
 # Alpha earns 20 bps gross per rebalance across 100 stocks (each $50M ADV, 2% daily vol)
-# Assume 15% daily one-way turnover
+# 15% daily ONE-WAY turnover => 30% (2 x 15%) total TWO-WAY traded notional across buys + sells
 gross_edge_bps = 20.0
 half_spread_bps = 2.0
 for aum_m in [10, 50, 200, 1000, 3000]:
-    order_per_stock = (aum_m * 1e6 * 0.15) / 100.0
+    order_per_stock = (2.0 * aum_m * 1e6 * 0.15) / 100.0
     imp = square_root_impact_bps(order_per_stock, adv_usd=50e6, daily_vol=0.02)
     net_bps = gross_edge_bps - half_spread_bps - imp
     print(f"AUM=\${aum_m:4d}M -> POV={100*order_per_stock/50e6:5.2f}% | Impact={imp:5.1f} bps | Net={net_bps:+5.1f} bps")`,
@@ -107,7 +110,7 @@ Imposing $x(0) = X$ and $x(T) = 0$ gives the celebrated **Almgren-Chriss optimal
 
 $$x^*(t) = X\,\frac{\sinh\!\big(\kappa(T - t)\big)}{\sinh(\kappa T)}$$
 
-Examine the two physical limits of the **urgency parameter** $\kappa = \sqrt{\lambda\sigma^2 / \eta}$ (which has units of inverse time, defining the characteristic trading half-life $\tau_{\text{exec}} = 1/\kappa$):
+Examine the two physical limits of the **urgency parameter** $\kappa = \sqrt{\lambda\sigma^2 / \eta}$ (units of inverse time, defining the characteristic **$e$-folding time** $\tau_{\text{exec}} = 1/\kappa$; true exponential half-life is $\tau_{1/2} = \ln(2)/\kappa$):
 - **Risk-Neutral Limit ($\lambda \to 0 \implies \kappa T \to 0$):** Using $\sinh(u) \approx u$, $x^*(t) \to X(1 - t/T)$—uniform constant-velocity **TWAP** (Time-Weighted Average Price)!
 - **High-Urgency Limit ($\kappa T \gg 1$):** $x^*(t) \approx X e^{-\kappa t}$—exponentially front-loaded liquidation that sheds inventory risk rapidly in the first few $\tau_{\text{exec}}$ intervals before tapering off smoothly.`,
       keyFormulas: [
@@ -117,8 +120,8 @@ Examine the two physical limits of the **urgency parameter** $\kappa = \sqrt{\la
           intuition: 'Identical in form to a Euclidean harmonic oscillator (Wick-rotated mechanics), where kinetic energy is temporary impact and potential energy is inventory variance.',
         },
         {
-          label: 'Optimal Almgren-Chriss Trajectory & Half-Life',
-          latex: String.raw`x^*(t) = X\,\frac{\sinh(\kappa(T - t))}{\sinh(\kappa T)}, \qquad \tau_{\text{exec}} = \frac{1}{\kappa} = \sqrt{\frac{\eta}{\lambda\sigma^2}}`,
+          label: 'Optimal Almgren-Chriss Trajectory & Characteristic e-Folding Time',
+          latex: String.raw`x^*(t) = X\,\frac{\sinh(\kappa(T - t))}{\sinh(\kappa T)}, \qquad \tau_{\text{exec}} = \frac{1}{\kappa} = \sqrt{\frac{\eta}{\lambda\sigma^2}} \quad \left(\tau_{1/2} = \frac{\ln 2}{\kappa}\right)`,
           intuition: 'Sweeping lambda from 0 to infinity traces the exact Pareto-optimal Efficient Frontier of execution cost vs. execution risk.',
         },
       ],
@@ -138,7 +141,8 @@ def almgren_chriss_schedule(X: float, T: float, n_steps: int,
     if kappa * T < 1e-6:
         x = X * (1.0 - t / T)
     else:
-        x = X * np.sinh(kappa * (T - t)) / np.sinh(kappa * T)
+        # Overflow-safe identity for sinh(kappa*(T - t)) / sinh(kappa*T) (safe for kappa*T > 710)
+        x = X * np.exp(-kappa * t) * (-np.expm1(-2.0 * kappa * (T - t))) / (-np.expm1(-2.0 * kappa * T))
     dt = T / n_steps
     trades = -np.diff(x)
     exp_temp_cost = float(eta * np.sum((trades / dt) ** 2) * dt)
@@ -177,9 +181,9 @@ Look at the exact physical behavior of the two penalty terms:
           intuition: 'Optimal trading under impact never jumps straight to the frictionless Markowitz target; it trades steadily toward a horizon-weighted aim portfolio.',
         },
         {
-          label: 'L1 No-Trade Zone Optimality Condition (Subgradient)',
-          latex: String.raw`\left|\left(\boldsymbol{\alpha}_t - \gamma \hat{\Sigma}\mathbf{w}_{t-1}\right)_i\right| \le c_{\text{lin},i} \implies \Delta w_{i,t}^* = 0`,
-          intuition: 'Do not touch a position unless its marginal risk-adjusted alpha gradient strictly beats the half-spread cost of trading.',
+          label: 'L1 No-Trade Zone Optimality Condition (Subgradient at Optimum)',
+          latex: String.raw`\left|\left(\boldsymbol{\alpha}_t - \gamma \hat{\Sigma}\mathbf{w}_t^*\right)_i\right| < c_{\text{lin},i} \implies \Delta w_{i,t}^* = 0`,
+          intuition: 'Evaluate the marginal risk-adjusted alpha gradient at the post-trade optimum w_t* (checking at w_{t-1} holds only when all other assets stay fixed or Sigma is diagonal, since trading a correlated hedge shifts asset i).',
         },
       ],
       pitfallCallout: {
@@ -220,7 +224,7 @@ print("Smooth L1 turnover:", round(float(np.sum(np.abs(w_smooth - w_prev))), 3))
 What separates the physics applicants who **get QR offers** from those who get rejected? Closing four specific translation gaps:
 
 1. **Speak the Native Language of Both Measures:** Never confuse $\mathbb{P}$ and $\mathbb{Q}$. Know when you are pricing/hedging (derivatives, Greeks, volatility surfaces, market making) vs. forecasting alpha (IC, breadth, turnover, transaction costs, purged CV).
-2. **Ship Production-Grade Research Code (Not Messy Notebooks):** A hiring manager spending 45 seconds on your GitHub wants to see modular Python packages (pytest unit tests, vectorized NumPy/SciPy, deterministic seeds, zero data-leakage assertions, clear README with reproducible plots and honest failure analysis)—not a single 900-line Jupyter notebook that downloads Yahoo Finance and claims Sharpe 4.2.
+2. **Ship Production-Grade Research Code (Not Messy Notebooks):** A hiring manager spending 45 seconds on your GitHub wants to see modular Python packages (unittest test suites, vectorized NumPy/SciPy, deterministic seeds, zero data-leakage assertions, clear README with reproducible plots and honest failure analysis)—not a single 900-line Jupyter notebook that downloads Yahoo Finance and claims Sharpe 4.2.
 3. **Translate Physics Bullets into Quant Impact on Your CV:** Reframe your thesis/lab work around quantitative primitives: instead of *"Analyzed LHC muon calorimeter spectra,"* write *"Modeled low-SNR non-stationary time-series ($10^8$ events) using regularized state-space filters and false-discovery-rate controls, cutting false-trigger variance by 34%."* Pair this with your **QuantPath CV Capstone** (full purged walk-forward, RMT covariance cleaning, impact-adjusted net Sharpe, and DSR).
 4. **Master the Four QR Interview Pillars:**
    - **Probability, Expected Value & Martingales:** Stopping times, Optional Stopping Theorem, reflection principle, Bayes updates, brainteasers with clean recursion.
@@ -228,7 +232,7 @@ What separates the physics applicants who **get QR offers** from those who get r
    - **Stochastic Calculus & Derivatives (desk-dependent):** Ito's lemma, Black-Scholes intuition, Gamma/Theta trade-offs, put-call parity, implied vol skew.
    - **Live Coding & Data Analysis:** Clean bug-free Python/C++ under time pressure (NumPy vectorization, dynamic programming, streaming algorithms, diagnosing a synthetic leaky dataset).
 
-See CV_GUIDE.md in this repository for complete resume templates, GitHub portfolio polish checklists, and target firm preparation schedules.`,
+See CV_GUIDE.md in this repository for copy-ready LaTeX and Markdown CV bullets (framed honestly as a calibrated synthetic benchmark), a Physics-to-Quant translation matrix, real-data extension guides, and 12 deep QR interview defense Q&As.`,
       keyFormulas: [
         {
           label: 'The Quant Research Edge Equation (Career & Portfolio)',
@@ -241,11 +245,11 @@ See CV_GUIDE.md in this repository for complete resume templates, GitHub portfol
         body: String.raw`Claiming an unrealistic backtest result ("Built an LSTM predicting S&P 500 prices with 94% accuracy and Sharpe 6.8") instantly signals to any Quant Researcher that you have lookahead bias, normalized on the full series, predicted price levels instead of returns, or ignored transaction costs. Always highlight **how you prevented leakage** and **what broke under stress tests**.`,
       },
       pythonSnippet: {
-        title: 'Sanity-Check Harness Every Quant Research Project Should Assert in pytest',
+        title: 'Sanity-Check Harness Every Quant Research Project Should Assert in unittest',
         code: `import numpy as np
 
 def assert_no_lookahead_signal(signal_fn, prices: np.ndarray, shock_idx: int = 150) -> None:
-    """Perturb prices STRICTLY AFTER shock_idx and verify signal[:shock_idx] is bit-identical."""
+    """Perturb prices STRICTLY AFTER shock_idx and verify signal[:shock_idx + 1] is bit-identical."""
     sig_orig = signal_fn(prices)
     prices_perturbed = prices.copy()
     prices_perturbed[shock_idx + 1 :] *= 1.35  # Huge future shock
@@ -367,7 +371,13 @@ def almgren_chriss_trajectory(
     if kappa * T < 1e-6:
         inventory = X * (1.0 - t / T)
     else:
-        inventory = X * np.sinh(kappa * (T - t)) / np.sinh(kappa * T)
+        # Overflow-safe identity for sinh(kappa*(T - t)) / sinh(kappa*T) (avoids inf/inf for kappa*T > 710)
+        inventory = (
+            X
+            * np.exp(-kappa * t)
+            * (-np.expm1(-2.0 * kappa * (T - t)))
+            / (-np.expm1(-2.0 * kappa * T))
+        )
 
     trades = -np.diff(inventory)
     perm_cost = 0.5 * gamma * (X**2)
